@@ -1,5 +1,5 @@
 //! A message sealed for one phone: HPKE base mode for the device's own key, the suite its key
-//! shares use — identity-provider/specs/push.md § 7.
+//! shares use — identity-provider/specs/push.md § 6.5.
 
 use domain::DeviceId;
 use domain::e2ee::{

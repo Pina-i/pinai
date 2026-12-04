@@ -137,6 +137,11 @@ Bob's IdP ← receives HTTP POST to /users/bob/inbox
           → writes the event to Bob's Redis stream, for his catch-up
 ```
 
+Wherever a `new_dm` goes to a recipient — a local DM or group message, or one delivered from
+another instance — the recipient's approved phones are also sent the message sealed for each,
+by a push in the background: their apps, closed, hear nothing on the WebSocket
+(`identity-provider/specs/push.md § 6`). Never the sender's own account's.
+
 > **Note on `sender_address`**: the `DmPayload.sender_address` field sent over WebSocket is the
 > sender's `username@domain`, for local and delivered messages alike — the actor URI only when
 > the sender's URI is not of the `…/users/{username}` form. `kind` is the conversation's (`dm` or
@@ -250,6 +255,18 @@ kind. Without it, the history holds messages only, still tagged.
 A member removed from a group reads its history up to their removal (`created_at <= left_at`), until they clear the group (`identity-provider/specs/groups.md § 3`); anyone else outside the conversation is answered 404.
 
 The client keeps track of the oldest `(created_at, id)` it has received and passes it as the cursor for the next page request: `GET /api/dm/:conversation_id?cursor_created_at=<RFC 3339>&cursor_id=<uuid>&limit=<≤ 100>`, `cursor_created_at` exactly as the message's `created_at` was returned. Both halves are needed — either alone reads the first page, which also marks the conversation read.
+
+### One message
+
+`GET /api/dm/:conversation_id/messages/:message_id` reads one message of a conversation, as the
+history reads it (`application::messaging::ReadMessage`): only by a member — a member removed
+from a group reads the messages up to their removal, until they clear it (`EventWindow::shows_message`),
+anyone else `404 Conversation not found` —, the message of that very conversation, else `404`
+(`MessagingError::MessageNotFound`). The answer is the message's history row, `kind: "message"`
+included, with its sender's display name. It never moves the read marker: it is what a phone
+woken by a push too large to carry the message reads it by, its app still closed
+(`identity-provider/specs/push.md § 6.4`), and the message must still count as unread when the
+app opens.
 
 ## 5. DM unread notification tracking
 
@@ -373,7 +390,7 @@ Both lists are merged, the most recently active first.
 
 ### Mark-as-read
 
-`GET /api/dm/:conversation_id` (conversation history, initial page only — no cursor) fires a background upsert:
+`GET /api/dm/:conversation_id` (conversation history, initial page only — no cursor) fires a background upsert — never a later page, nor reading one message (§ 4, "One message"):
 
 ```sql
 INSERT INTO conversation_reads (user_id, conversation_id, last_read_at)
@@ -411,6 +428,7 @@ All DM API responses include resolved display names to avoid requiring clients t
 |---|---|---|
 | `GET /api/dm` | `conversation_id`, `kind`, `name`, `members[]` (`actorUri` + `displayName` + `avatarUrl`, excluding caller), `last_message_sender`, `last_message_at`, `unread_count` | Single query — see above. Client derives DM title from `members[0].displayName`, avatar from `members[0].avatarUrl`. Plaintext preview is gone with E2EE — client computes one from the decrypted MLS stream |
 | `GET /api/dm/:conversation_id` | messages with `sender_display_name`, `mls_ciphertext` (base64), `attachments[]` per row | Display name resolved from `users` or `remote_actors`; ciphertext is opaque; attachments resolved from `message_attachments` |
+| `GET /api/dm/:conversation_id/messages/:message_id` | one row, as the history's | Member-gated as the history; the conversation left unread (§ 4, "One message") |
 | `POST /api/dm` | Bearer; body `{ recipient_address, mls_ciphertext: <base64>, reply_to_id?, attachment_ids[], conversation_id?, client_id? }` | `mls_ciphertext` is mandatory, non-empty and at most 64 KiB decoded — on every path: REST, WebSocket `send_dm`, group sends, edits, and what the inbox receives. `client_id` is echoed on the sender's own `new_dm` (see below) |
 | WS `new_dm` event | `conversation_id`, `kind`, `sender_actor_uri`, `sender_display_name`, `mls_ciphertext` (base64), `attachments[]` | Client uses `conversation_id` to route, then decrypts `mls_ciphertext` to recover the application message. WS `send_dm` shortcut path doesn't carry `attachment_ids` — anything with attachments must use REST `POST /api/dm` |
 

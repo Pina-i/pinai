@@ -1,10 +1,11 @@
 # Pīna'i — Push notices
 
 A device's app closes its WebSocket in the background, so what the instance pushes there — another
-device asking to be approved, someone asking to start the history over — reaches only the devices
-open at that moment. A phone hears of them with its app closed through a push notice: the instance
-hands it to a relay, which hands it to the phone's platform service (FCM, APNs), which wakes the
-phone.
+device asking to be approved, someone asking to start the history over, a new message — reaches
+only the devices open at that moment. A phone hears of them with its app closed through a push:
+the instance hands it to a relay, which hands it to the phone's platform service (FCM, APNs), which
+wakes the phone. A notice about the account's devices carries fixed words (§§ 2–4); a new message
+goes sealed for the phone's own key, which only its app opens (§ 6).
 
 The instance cannot be its own relay: sending to an app through FCM or APNs takes a key of the app
 publisher's, which no instance holds. So the app names the relay that holds it — the official app,
@@ -59,7 +60,8 @@ notice:
 
 `api::background::serve_push_alerts` takes the alerts off the queue — 256 waiting, 1024 under
 way, the arrivals' delays included; past either, an alert is dropped and the drops warned about
-once a minute at most — and hands each to `NotifyDevices`. It is best effort, as federation
+once a minute at most — and hands each to `NotifyDevices`, a new message's (§ 6) to
+`PushMessage`. It is best effort, as federation
 delivery is: an alert dropped, waiting out its delay as the instance stops, or lost with a restart
 costs a notice, never the event itself — the WebSocket push went, and the app reads the device
 list, the open requests and the start over again when it is opened.
@@ -110,7 +112,7 @@ A notice replaces the one of its tag the phone shows: a device's arrival then it
 
 Expo's push API is the protocol: a relay of our own takes the same message
 (`infrastructure::push::ExpoRelays`). One `POST` to the registration's `relay`, its body a JSON
-array of one message:
+array of one message. A notice:
 
 ```json
 [{
@@ -125,9 +127,27 @@ array of one message:
 }]
 ```
 
-`priority: high` wakes a dozing phone; `ttl` (`PUSH_NOTICE_TTL`, an hour) drops a notice a phone
+A new message (§ 6), data-only — no `title`, no `body`, no `channelId`: Android then hands the
+`data` to the app, woken in the background even when it was killed, which shows the notice itself
+once it opened the seal:
+
+```json
+[{
+  "to": "<token>",
+  "data": { "kind": "message", "sealed": "<base64(enc ‖ ciphertext)>" },
+  "priority": "high",
+  "ttl": 3600
+}]
+```
+
+`priority: high` wakes a dozing phone; `ttl` (`PUSH_NOTICE_TTL`, an hour) drops a push a phone
 out of reach for longer would get late — opened, the app shows what is current anyway;
 `channelId` is the notification channel the app creates (`PUSH_CHANNEL`).
+
+A message is at most `PUSH_MESSAGE_MAX_BYTES` (4096) bytes, written as it is sent — the limit
+Expo, FCM and APNs set on a whole message. One larger is not posted: the relay adapter answers it
+`Delivery::TooLarge` at once (Expo would only say so in a receipt, which is not read), and a new
+message then goes as its ids (§ 6.4).
 
 The relay's address is one a device chose, so it is asked through the federation's screened client
 (`specs/06-federation-authentication.md`, "Peer request policy"): private space refused on a
@@ -138,7 +158,112 @@ only while it still holds that token (`PushRegistrations::forget`: a token regis
 kept). Any other answer is warned about by its error code or HTTP status alone: the relay's words
 name the token. Expo's receipts are not read.
 
-## 6. Endpoints
+## 6. A new message
+
+The design wants a message shown on the phone as it reads — "Bob: on se voit demain ?" — while
+the relay and the platform's service learn nothing of it: the instance seals what the WebSocket
+would have pushed for the phone's own HPKE key, and the app opens it.
+
+### 6.1 When
+
+Each new message of a conversation, a DM or a group's, made here or delivered from another
+instance — wherever the messaging notifier pushes `new_dm` to a recipient account
+(`MessageNotifier::message`; `identity-provider/specs/direct-messages.md § 2`). The notifier is
+decorated, as the device notifiers are (`PushAlerts::telling_members`): the WebSocket push goes as
+before, and the message is queued beside it (`Alert::Message`). The sender's echo
+(`MessageNotifier::echo`), an edit and a delivery failure are never queued. A message goes while
+the app is open too: an app in front shows what the WebSocket brought and leaves it unshown.
+
+### 6.2 Who
+
+For each recipient account (`PushMessage`):
+
+- never the sender's own account — a local DM's copy for the sender's other devices is pushed
+  through `message` too —, nor an account whose presence on the board is `dnd`
+  (`domain::e2ee::phones_hear_of`);
+- its devices told as § 3 tells them — approved under the current generation, with a live session
+  that named them, holding a registration — that hold an HPKE key to seal for
+  (`domain::e2ee::message_push_recipients`). A device with none gets nothing.
+
+Each such device gets its own copy, sealed for it. The instance tells no platform from another: an
+iPhone app, which needs a Notification Service Extension to show a sealed message, keeps its device
+from these pushes by registering none until it can.
+
+### 6.3 What is sealed
+
+The message as `new_dm` carries it (`infrastructure::realtime::dm_payload`), with the sender's
+actor URI and the group's name, as JSON:
+
+```json
+{
+  "kind": "message",
+  "message": {
+    "message_id": "<uuid>", "conversation_id": "<uuid>", "kind": "dm | group",
+    "sender_address": "bob_k2m9x@idp.bob.test", "sender_display_name": "Bob",
+    "mls_ciphertext": "<base64>", "created_at": "<RFC 3339>",
+    "reply_to_id": "<uuid, when a reply>",
+    "attachments": [{ "id": "<uuid>", "mime_type": "image/webp", "byte_size": 48213, "original_filename": "IMG_0042.webp" }]
+  },
+  "sender_actor_uri": "https://idp.bob.test/users/bob_k2m9x",
+  "group_name": "Hikers"
+}
+```
+
+`group_name` is there for a named group only. The MLS ciphertext is the message's own: the app
+decrypts it through its receive path, as it would the WebSocket's.
+
+### 6.4 Too large
+
+A message whose push would pass `PUSH_MESSAGE_MAX_BYTES` (§ 5) — a long text, several
+attachments — is sealed again as its ids only (`PushedMessage::Ids`):
+
+```json
+{ "kind": "message-ref", "conversation_id": "<uuid>", "message_id": "<uuid>" }
+```
+
+The app then reads the message with `GET /api/dm/:conversation_id/messages/:message_id`
+(`identity-provider/specs/direct-messages.md § 4`, "One message"), which leaves the conversation
+unread.
+
+### 6.5 The sealing
+
+HPKE (RFC 9180) in base mode for the device's HPKE key (`user_devices.hpke_public_key`,
+`identity-provider/specs/e2ee.md § 3.3`), with the suite its key shares are sealed with
+(`identity-provider/specs/e2ee.md § 3.11`) — DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
+AES-128-GCM — through `hpke-rs` over RustCrypto, the implementation the clients' openmls uses
+(`infrastructure::push::HpkePushSealer`):
+
+- `info` = `pinai/push-message/v1`, as ASCII bytes (`PUSH_MESSAGE_INFO`);
+- `aad` = `PINAI-PUSH-MESSAGE-v1\n<device_id>`, the device's id a lowercase hyphenated UUID
+  (`push_message_aad`): a copy opens on the device it was sealed for only;
+- `sealed` = standard base64, padded, of `enc` (32 bytes) followed by the ciphertext and its
+  16-byte tag (`SealedPush::of`).
+
+A fixed key pair, its seals of both kinds and their plaintexts are committed as
+`identity-provider/crates/infrastructure/tests/fixtures/push-message-seal.json`, which the
+instance's tests and the clients' open alike.
+
+```mermaid
+sequenceDiagram
+    participant Bob
+    participant IdP
+    participant Relay
+    participant Phone as Alice's phone (app closed)
+    Bob->>IdP: POST /api/dm (MLS ciphertext)
+    IdP-->>IdP: new_dm to Alice's sessions + a message alert
+    Note over IdP: Alice not dnd; her approved phone, signed in, with an HPKE key
+    IdP->>IdP: HPKE-seal the message for the phone's key
+    alt fits in 4096 bytes
+        IdP->>Relay: data { kind: message, sealed }
+    else too large
+        IdP->>Relay: data { kind: message, sealed(ids) }
+        Phone->>IdP: GET /api/dm/:conversation_id/messages/:message_id
+    end
+    Relay->>Phone: FCM, data-only
+    Phone->>Phone: open the seal, decrypt the MLS message, show "Bob: …"
+```
+
+## 7. Endpoints
 
 | Endpoint | Description |
 |---|---|
