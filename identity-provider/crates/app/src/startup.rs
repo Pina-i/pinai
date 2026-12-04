@@ -8,7 +8,7 @@ use anyhow::Context;
 use application::messaging::{
     AddGroupMember, CreateGroup, DeliverDirectMessage, DismissGroup, EditMessage,
     ListConversations, ListGroupMembers, LoadHistory, MarkRead, OpenAttachment, ReadBlob,
-    ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
+    ReadMessage, ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
     SendDirectMessage, SendGroupMessage, ServePeerContent, SetMemberRole, SweepOrphanAttachments,
     SweepStaleDeliveries, UploadAttachments,
 };
@@ -460,6 +460,12 @@ impl Application {
             Arc::clone(&conversations),
             Arc::clone(&messages),
             Arc::clone(&group_events),
+        ));
+        let read_message = Arc::new(ReadMessage::new(
+            Arc::clone(&accounts),
+            Arc::clone(&remote_actors),
+            Arc::clone(&conversations),
+            Arc::clone(&messages),
         ));
         let mark_read = Arc::new(MarkRead::new(
             Arc::clone(&accounts),
@@ -991,6 +997,7 @@ impl Application {
             send_group_message,
             edit_message,
             load_history,
+            read_message,
             mark_read,
             list_conversations,
             create_group: Arc::new(CreateGroup::new(

@@ -124,6 +124,12 @@ impl EventWindow {
     pub fn contains(&self, at: OffsetDateTime) -> bool {
         at >= self.since && self.until.is_none_or(|until| at <= until)
     }
+
+    /// Whether the reader reads a message sent `at`: every one of the conversation, up to their
+    /// removal — the history reads none before they joined either.
+    pub fn shows_message(&self, at: OffsetDateTime) -> bool {
+        self.until.is_none_or(|until| at <= until)
+    }
 }
 
 /// An event with the names this instance shows its maker and its subject by.

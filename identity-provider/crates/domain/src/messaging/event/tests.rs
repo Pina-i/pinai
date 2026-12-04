@@ -61,6 +61,20 @@ fn a_removed_member_sees_them_up_to_their_removal_until_they_clear_the_group() {
 }
 
 #[test]
+fn a_member_reads_every_message_and_a_removed_one_those_up_to_their_removal() {
+    let member = EventWindow::for_reader(&membership(10, None), None).unwrap();
+    let removed = EventWindow::for_reader(
+        &membership(10, Some(20)),
+        Some(&departure(Some("ana"), false)),
+    )
+    .unwrap();
+
+    assert!(member.shows_message(at(1)) && member.shows_message(at(99)));
+    assert!(removed.shows_message(at(1)) && removed.shows_message(at(20)));
+    assert!(!removed.shows_message(at(21)));
+}
+
+#[test]
 fn an_event_is_about_the_member_a_change_names_or_the_one_leaving() {
     let group = ConversationId::generate();
     let event = |kind| GroupEvent {

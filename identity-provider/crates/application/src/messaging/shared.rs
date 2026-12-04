@@ -1,7 +1,7 @@
 use domain::identity::{Account, Accounts, ActorUri, InstanceOrigin, RemoteActors};
 use domain::messaging::{
-    Conversations, GroupEvent, GroupEvents, GroupNotifier, GroupSnapshot, MAX_MEMBERS, Member,
-    MessagingError, NamedEvent,
+    Conversations, EventWindow, GroupEvent, GroupEvents, GroupNotifier, GroupSnapshot, MAX_MEMBERS,
+    Member, MessagingError, NamedEvent,
 };
 use domain::social::Reachability;
 use domain::{ConversationId, UserId};
@@ -67,6 +67,25 @@ pub(crate) async fn member_account(
         return Err(MessagingError::ConversationNotFound);
     }
     Ok(account)
+}
+
+/// What `reader` reads of a conversation: a member's all, a member removed from a group's up to
+/// their removal, until they clear it; a stranger's nothing.
+pub(crate) async fn reader_window(
+    conversations: &dyn Conversations,
+    reader: &ActorUri,
+    conversation: ConversationId,
+) -> Result<EventWindow, MessagingError> {
+    let held = conversations.memberships(conversation).await?;
+    let mine = held
+        .iter()
+        .find(|m| &m.member.actor_uri == reader)
+        .ok_or(MessagingError::ConversationNotFound)?;
+    let departure = match mine.is_active() {
+        true => None,
+        false => conversations.departure(conversation, reader).await?,
+    };
+    EventWindow::for_reader(mine, departure.as_ref()).ok_or(MessagingError::ConversationNotFound)
 }
 
 /// How a message's sender is named here: a local account by its display name (else handle), a

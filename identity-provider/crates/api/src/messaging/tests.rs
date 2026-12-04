@@ -156,3 +156,51 @@ async fn a_dm_to_an_address_this_instance_may_not_ask_says_nothing_of_where_it_l
         )
     );
 }
+
+#[tokio::test]
+async fn one_message_is_read_as_its_history_row_and_the_conversation_stays_unread() {
+    let (alice, bob, eve) = (account("alice"), account("bob"), account("eve"));
+    let app = TestApp::with([alice.clone(), bob.clone(), eve.clone()], []);
+    let (_, sent) = app
+        .call(
+            Method::POST,
+            "/api/dm",
+            Some(alice.id),
+            Some(json!({ "recipient_address": bob.username, "mls_ciphertext": "AQID" })),
+        )
+        .await;
+    let (conversation, id) = (
+        sent["conversation_id"].as_str().unwrap(),
+        sent["id"].as_str().unwrap(),
+    );
+    let one = format!("/api/dm/{conversation}/messages/{id}");
+
+    let (status, read) = app.call(Method::GET, &one, Some(bob.id), None).await;
+    let (_, listed) = app.call(Method::GET, "/api/dm", Some(bob.id), None).await;
+    let (_, history) = app
+        .call(
+            Method::GET,
+            &format!("/api/dm/{conversation}"),
+            Some(bob.id),
+            None,
+        )
+        .await;
+    let (stranger, _) = app.call(Method::GET, &one, Some(eve.id), None).await;
+    let (unknown, _) = app
+        .call(
+            Method::GET,
+            &format!("/api/dm/{conversation}/messages/{}", uuid::Uuid::new_v4()),
+            Some(bob.id),
+            None,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(listed[0]["unread_count"], 1, "{listed}");
+    assert_eq!(read, history[0]);
+    assert_eq!(read["kind"], "message");
+    assert_eq!(
+        (stranger, unknown),
+        (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND)
+    );
+}

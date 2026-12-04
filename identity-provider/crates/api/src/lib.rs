@@ -62,7 +62,7 @@ use application::identity::{DescribeInstance, EditIntro, FindAccount, ShowIntro,
 use application::messaging::{
     AddGroupMember, CreateGroup, DeliverDirectMessage, DismissGroup, EditMessage,
     ListConversations, ListGroupMembers, LoadHistory, MarkRead, OpenAttachment, ReadBlob,
-    ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
+    ReadMessage, ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
     SendDirectMessage, SendGroupMessage, ServePeerContent, SetMemberRole, UploadAttachments,
 };
 use application::presence::{
@@ -192,6 +192,7 @@ pub struct AppState {
     pub send_group_message: Arc<SendGroupMessage>,
     pub edit_message: Arc<EditMessage>,
     pub load_history: Arc<LoadHistory>,
+    pub read_message: Arc<ReadMessage>,
     pub mark_read: Arc<MarkRead>,
     pub list_conversations: Arc<ListConversations>,
     pub create_group: Arc<CreateGroup>,
@@ -448,6 +449,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/dm/{conversation_id}", get(messaging::history))
         .route("/api/dm/{conversation_id}/read", post(messaging::mark_read))
+        .route(
+            "/api/dm/{conversation_id}/messages/{message_id}",
+            get(messaging::message),
+        )
         .route("/api/dm/{message_id}/edit", patch(messaging::edit))
         .route("/api/groups", post(groups::create))
         .route(

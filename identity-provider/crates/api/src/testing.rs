@@ -23,7 +23,7 @@ use application::identity::{
 use application::messaging::{
     AddGroupMember, CreateGroup, DeliverDirectMessage, DismissGroup, EditMessage,
     ListConversations, ListGroupMembers, LoadHistory, MarkRead, OpenAttachment, ReadBlob,
-    ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
+    ReadMessage, ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
     SendDirectMessage, SendGroupMessage, ServePeerContent, SetMemberRole, UploadAttachments,
 };
 use application::presence::{
@@ -752,6 +752,12 @@ impl TestApp {
                 accounts.clone(),
                 remote_actors.clone(),
                 store.clone(),
+                store.clone(),
+                store.clone(),
+            )),
+            read_message: Arc::new(ReadMessage::new(
+                accounts.clone(),
+                remote_actors.clone(),
                 store.clone(),
                 store.clone(),
             )),
