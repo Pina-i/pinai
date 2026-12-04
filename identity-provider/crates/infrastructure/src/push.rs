@@ -3,13 +3,14 @@
 
 use anyhow::Context;
 use domain::e2ee::{
-    Delivery, PUSH_CHANNEL, PUSH_NOTICE_TTL, PushNotice, PushRegistration, PushRelays,
+    Delivery, PUSH_CHANNEL, PUSH_MESSAGE_MAX_BYTES, PUSH_NOTICE_TTL, PushNotice, PushRegistration,
+    PushRelays, SealedPush,
 };
 use federation_transport::UrlPolicy;
 use federation_transport::http::{client, read_capped, screen_url};
 use reqwest::header::ACCEPT;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Every relay asked through the federation's screened client: a relay's address is one a device
 /// chose, so private space, redirects and slow answers are refused as a peer's are.
@@ -44,21 +45,51 @@ struct TicketDetails {
 #[async_trait::async_trait]
 impl PushRelays for ExpoRelays {
     async fn send(&self, to: &PushRegistration, notice: PushNotice) -> anyhow::Result<Delivery> {
+        self.post(
+            to,
+            json!({
+                "to": to.token.as_str(),
+                "title": notice.title(),
+                "body": notice.body(),
+                "tag": notice.tag(),
+                "priority": "high",
+                "ttl": PUSH_NOTICE_TTL.whole_seconds(),
+                "channelId": PUSH_CHANNEL,
+                "data": { "kind": notice.kind() },
+            }),
+        )
+        .await
+    }
+
+    async fn send_sealed(
+        &self,
+        to: &PushRegistration,
+        sealed: &SealedPush,
+    ) -> anyhow::Result<Delivery> {
+        // No title nor body: a data-only message, which wakes the app to show the notice itself.
+        self.post(
+            to,
+            json!({
+                "to": to.token.as_str(),
+                "data": { "kind": "message", "sealed": sealed.as_str() },
+                "priority": "high",
+                "ttl": PUSH_NOTICE_TTL.whole_seconds(),
+            }),
+        )
+        .await
+    }
+}
+
+impl ExpoRelays {
+    async fn post(&self, to: &PushRegistration, message: Value) -> anyhow::Result<Delivery> {
+        if message.to_string().len() > PUSH_MESSAGE_MAX_BYTES {
+            return Ok(Delivery::TooLarge);
+        }
         let url = screen_url(to.relay.as_str(), self.policy).context("screen a relay's address")?;
-        let messages = json!([{
-            "to": to.token.as_str(),
-            "title": notice.title(),
-            "body": notice.body(),
-            "tag": notice.tag(),
-            "priority": "high",
-            "ttl": PUSH_NOTICE_TTL.whole_seconds(),
-            "channelId": PUSH_CHANNEL,
-            "data": { "kind": notice.kind() },
-        }]);
         let response = client(self.policy)
             .post(url)
             .header(ACCEPT, "application/json")
-            .json(&messages)
+            .json(&[message])
             .send()
             .await
             .context("reach a relay")?;

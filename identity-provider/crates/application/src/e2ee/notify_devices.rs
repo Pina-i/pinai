@@ -64,6 +64,9 @@ impl NotifyDevices {
                         tracing::warn!(error = ?e, device_id = %device, "a push registration gone stays");
                     }
                 }
+                Ok(Delivery::TooLarge) => {
+                    tracing::warn!(device_id = %device, "a push notice went unsent: too large");
+                }
                 Err(e) => {
                     tracing::warn!(error = ?e, device_id = %device, "a push notice went unsent");
                 }

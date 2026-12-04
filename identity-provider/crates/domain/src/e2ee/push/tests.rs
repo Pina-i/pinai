@@ -292,3 +292,103 @@ fn an_arrival_waits_while_unapproved_unrevoked_and_asking_no_code() {
     assert!(!arrival_still_waits(&revoked, a.laptop.id, &[]));
     assert!(!arrival_still_waits(&a.trust, DeviceId::generate(), &[]));
 }
+
+fn message(sender: &str) -> Message {
+    Message {
+        id: MessageId::generate(),
+        conversation: ConversationId::generate(),
+        sender: ActorUri::parse(sender).unwrap(),
+        ciphertext: crate::messaging::MlsCiphertext::parse(vec![5; 40]).unwrap(),
+        activity_uri: "https://idp.test/activities/1".into(),
+        delivery: crate::messaging::DeliveryStatus::Delivered,
+        created_at: at(),
+        edited_at: None,
+        reply_to: None,
+        attachments: Vec::new(),
+    }
+}
+
+#[test]
+fn a_message_reaches_the_approved_devices_signed_in_with_a_registration_and_an_hpke_key() {
+    let mut a = account();
+    a.trust.devices[0].hpke_key = Some(crate::e2ee::testing::held(1));
+    let held = vec![
+        (a.phone.id, registration("ExponentPushToken[phone]")),
+        (a.tablet.id, registration("ExponentPushToken[tablet]")),
+        (a.laptop.id, registration("ExponentPushToken[laptop]")),
+    ];
+    let sessions = vec![
+        session(a.alice, a.phone.id, false),
+        session(a.alice, a.tablet.id, false),
+        session(a.alice, a.laptop.id, false),
+    ];
+
+    let reached = message_push_recipients(&a.trust, &held, &sessions, at());
+
+    assert_eq!(
+        reached,
+        vec![MessageRecipient {
+            device: a.phone.id,
+            to: &held[0].1,
+            key: &crate::e2ee::testing::held(1).key,
+        }]
+    );
+}
+
+#[test]
+fn a_phone_hears_of_a_message_unless_it_is_its_accounts_own_or_its_user_is_busy() {
+    let (alice, bob) = (
+        ActorUri::parse("https://idp.test/users/alice_t3st0").unwrap(),
+        ActorUri::parse("https://idp.test/users/bob_t3st0").unwrap(),
+    );
+    let from_alice = message(alice.as_str());
+
+    for heard in [
+        PresenceState::Online,
+        PresenceState::Away,
+        PresenceState::Offline,
+    ] {
+        assert!(phones_hear_of(&bob, heard, &from_alice), "{heard}");
+    }
+    assert!(!phones_hear_of(&bob, PresenceState::Dnd, &from_alice));
+    assert!(!phones_hear_of(&alice, PresenceState::Online, &from_alice));
+}
+
+#[test]
+fn a_message_is_sealed_bound_to_its_device_and_carried_as_enc_then_ciphertext_in_base64() {
+    let device =
+        DeviceId::from(uuid::Uuid::parse_str("0b5c5e3e-8a3f-4b1e-9c56-2f1d7a8e4c10").unwrap());
+
+    assert_eq!(PUSH_MESSAGE_INFO, b"pinai/push-message/v1");
+    assert_eq!(
+        push_message_aad(device),
+        b"PINAI-PUSH-MESSAGE-v1\n0b5c5e3e-8a3f-4b1e-9c56-2f1d7a8e4c10"
+    );
+    assert_eq!(SealedPush::of(&[0xfb, 0xff], &[0xfe]).as_str(), "+//+");
+}
+
+#[test]
+fn a_message_too_large_is_pushed_as_its_ids() {
+    let sent = message("https://idp.test/users/alice_t3st0");
+    let event = MessageEvent {
+        message: sent.clone(),
+        kind: crate::messaging::ConversationKind::Group,
+        sender_address: "alice_t3st0@idp.test".into(),
+        sender_display_name: Some("Alice".into()),
+        client_id: None,
+    };
+
+    let whole = PushedMessage::Whole {
+        event: &event,
+        group_name: Some("Hikers"),
+    };
+
+    assert_eq!(
+        whole.ids(),
+        PushedMessage::Ids {
+            conversation: sent.conversation,
+            message: sent.id,
+        }
+    );
+    assert_eq!(whole.ids().ids(), whole.ids());
+}

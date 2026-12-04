@@ -126,3 +126,64 @@ async fn a_relay_in_private_space_is_refused_in_production() {
     assert!(refused.is_err());
     assert!(relay.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_sealed_message_goes_data_only_with_no_words() {
+    let relay = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/--/api/v2/push/send"))
+        .and(body_json(json!([{
+            "to": "ExponentPushToken[phone]",
+            "data": { "kind": "message", "sealed": "AQID" },
+            "priority": "high",
+            "ttl": 3600,
+        }])))
+        .respond_with(ticket(json!({ "status": "ok", "id": "XXXX" })))
+        .expect(1)
+        .mount(&relay)
+        .await;
+
+    let sent = ExpoRelays::new(here())
+        .send_sealed(
+            &registration(&format!("{}/--/api/v2/push/send", relay.uri())),
+            &SealedPush::of(&[1, 2], &[3]),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(sent, Delivery::Sent);
+}
+
+#[tokio::test]
+async fn a_sealed_message_past_4096_bytes_in_expos_format_is_too_large_and_never_posted() {
+    let relay = relay_answering(ticket(json!({ "status": "ok" }))).await;
+    let to = registration(&format!("{}/--/api/v2/push/send", relay.uri()));
+    let fits = |n: usize| {
+        // Four base64 characters for every three bytes, no padding.
+        SealedPush::of(&[], &vec![0; n / 4 * 3])
+    };
+    let overhead = json!({
+        "to": "ExponentPushToken[phone]",
+        "data": { "kind": "message", "sealed": "" },
+        "priority": "high",
+        "ttl": 3600,
+    })
+    .to_string()
+    .len();
+    let room = (4096 - overhead) / 4 * 4;
+
+    let at_the_limit = ExpoRelays::new(here())
+        .send_sealed(&to, &fits(room))
+        .await
+        .unwrap();
+    let past_it = ExpoRelays::new(here())
+        .send_sealed(&to, &fits(room + 4))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (at_the_limit, past_it),
+        (Delivery::Sent, Delivery::TooLarge)
+    );
+    assert_eq!(relay.received_requests().await.unwrap().len(), 1);
+}

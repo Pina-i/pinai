@@ -1,9 +1,12 @@
 //! The push registrations in memory, and the contract every store of them must satisfy.
 
 use super::*;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+
 use crate::e2ee::{
-    Delivery, KeyDirectoryError, PushNotice, PushRegistrations, PushRelays, PushToken, PushWrite,
-    may_register_push,
+    Delivery, KeyDirectoryError, PushNotice, PushRegistrations, PushRelays, PushSealer, PushToken,
+    PushWrite, PushedMessage, SealedPush, may_register_push,
 };
 
 #[async_trait::async_trait]
@@ -71,17 +74,23 @@ impl PushRegistrations for InMemoryKeyDirectory {
     }
 }
 
-/// Sends nothing: records each notice, and answers [`Delivery::Gone`] for the tokens it is told
-/// to.
+/// Sends nothing: records each notice and each sealed message, answers [`Delivery::Gone`] for
+/// the tokens it is told to, and [`Delivery::TooLarge`] for a sealed message past a size set.
 #[derive(Default)]
 pub struct RecordingPushRelays {
     pub sent: Mutex<Vec<(PushRegistration, PushNotice)>>,
+    pub sealed: Mutex<Vec<(PushRegistration, SealedPush)>>,
     gone: Mutex<Vec<PushToken>>,
+    max_sealed: Mutex<Option<usize>>,
 }
 
 impl RecordingPushRelays {
     pub fn no_longer_reaching(&self, token: &PushToken) {
         self.gone.lock().unwrap().push(token.clone());
+    }
+
+    pub fn taking_at_most(&self, bytes: usize) {
+        *self.max_sealed.lock().unwrap() = Some(bytes);
     }
 
     pub fn tokens_sent(&self) -> Vec<(String, PushNotice)> {
@@ -92,17 +101,86 @@ impl RecordingPushRelays {
             .map(|(to, notice)| (to.token.as_str().to_owned(), *notice))
             .collect()
     }
+
+    /// Each sealed message taken, by its token, as [`VisiblePushSealer::read`] reads it.
+    pub fn sealed_sent(&self) -> Vec<(String, String)> {
+        self.sealed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(to, sealed)| {
+                (
+                    to.token.as_str().to_owned(),
+                    VisiblePushSealer::read(sealed),
+                )
+            })
+            .collect()
+    }
+
+    fn answer(&self, to: &PushRegistration) -> Delivery {
+        if self.gone.lock().unwrap().contains(&to.token) {
+            Delivery::Gone
+        } else {
+            Delivery::Sent
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl PushRelays for RecordingPushRelays {
     async fn send(&self, to: &PushRegistration, notice: PushNotice) -> anyhow::Result<Delivery> {
         self.sent.lock().unwrap().push((to.clone(), notice));
-        Ok(if self.gone.lock().unwrap().contains(&to.token) {
-            Delivery::Gone
-        } else {
-            Delivery::Sent
-        })
+        Ok(self.answer(to))
+    }
+
+    async fn send_sealed(
+        &self,
+        to: &PushRegistration,
+        sealed: &SealedPush,
+    ) -> anyhow::Result<Delivery> {
+        if self
+            .max_sealed
+            .lock()
+            .unwrap()
+            .is_some_and(|max| sealed.as_str().len() > max)
+        {
+            return Ok(Delivery::TooLarge);
+        }
+        self.sealed
+            .lock()
+            .unwrap()
+            .push((to.clone(), sealed.clone()));
+        Ok(self.answer(to))
+    }
+}
+
+/// Seals nothing: writes what it was given in the clear, for a test to read — the device, the
+/// kind, the message's id, and for the whole message its group's name and ciphertext.
+pub struct VisiblePushSealer;
+
+impl VisiblePushSealer {
+    pub fn read(sealed: &SealedPush) -> String {
+        String::from_utf8(B64.decode(sealed.as_str()).unwrap()).unwrap()
+    }
+}
+
+impl PushSealer for VisiblePushSealer {
+    fn seal(
+        &self,
+        _to: &HpkePublicKey,
+        device: DeviceId,
+        message: PushedMessage<'_>,
+    ) -> anyhow::Result<SealedPush> {
+        let clear = match message {
+            PushedMessage::Whole { event, group_name } => format!(
+                "{device} message {} {} {}",
+                event.message.id,
+                group_name.unwrap_or("-"),
+                B64.encode(event.message.ciphertext.as_bytes()),
+            ),
+            PushedMessage::Ids { message, .. } => format!("{device} message-ref {message}"),
+        };
+        Ok(SealedPush::of(&[], clear.as_bytes()))
     }
 }
 

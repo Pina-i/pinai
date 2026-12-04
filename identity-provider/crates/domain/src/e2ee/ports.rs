@@ -10,9 +10,10 @@ use super::{
     CheckedApproval, CheckedShare, ChosenName, Claim, ClaimedKeyPackage, Commit,
     DeliveryStoreError, Device, DeviceRootKey, DeviceTrust, Ed25519PublicKey, Ed25519Signature,
     Epoch, GroupInfo, GroupInfoBlob, HeldHistoryKey, HistoryGeneration, HistoryKey, HpkeKeyWrite,
-    KeyDirectoryError, KeyShare, KeyStoreError, LabelWrite, MessageSeq, NewArchiveEntry, NewCommit,
-    NewKeyPackage, NewWelcome, PushNotice, PushRegistration, PushToken, RemoteClaimError,
-    RequestRefusal, StartOverEnd, StartOverRefusal, StartOverRequest, Welcome, WelcomeBlob,
+    HpkePublicKey, KeyDirectoryError, KeyShare, KeyStoreError, LabelWrite, MessageSeq,
+    NewArchiveEntry, NewCommit, NewKeyPackage, NewWelcome, PushNotice, PushRegistration, PushToken,
+    PushedMessage, RemoteClaimError, RequestRefusal, SealedPush, StartOverEnd, StartOverRefusal,
+    StartOverRequest, Welcome, WelcomeBlob,
 };
 
 /// The devices accounts registered, and their attestations.
@@ -149,6 +150,12 @@ pub trait PushRegistrations: Send + Sync {
 #[async_trait::async_trait]
 pub trait PushRelays: Send + Sync {
     async fn send(&self, to: &PushRegistration, notice: PushNotice) -> anyhow::Result<Delivery>;
+    /// A message sealed for the device, which the app shows itself: no title, no body.
+    async fn send_sealed(
+        &self,
+        to: &PushRegistration,
+        sealed: &SealedPush,
+    ) -> anyhow::Result<Delivery>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +163,19 @@ pub enum Delivery {
     Sent,
     /// The relay no longer reaches the device by that token: an app uninstalled, notices off.
     Gone,
+    /// Not sent: past [`super::PUSH_MESSAGE_MAX_BYTES`] in the relay's format.
+    TooLarge,
+}
+
+/// Seals a message for one device's HPKE key, under [`super::PUSH_MESSAGE_INFO`] and
+/// [`super::push_message_aad`] — see identity-provider/specs/push.md.
+pub trait PushSealer: Send + Sync {
+    fn seal(
+        &self,
+        to: &HpkePublicKey,
+        device: DeviceId,
+        message: PushedMessage<'_>,
+    ) -> anyhow::Result<SealedPush>;
 }
 
 #[derive(Debug)]
