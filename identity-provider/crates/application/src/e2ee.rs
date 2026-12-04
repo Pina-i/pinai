@@ -2,7 +2,7 @@
 //! approvals the account's devices give each other, and the requests relaying their handshake;
 //! the Delivery Service's commits and Welcomes; each account's history archive, its key, the
 //! passphrase shared between its devices, and the requests to start it over; where each device's
-//! push notices go.
+//! push notices go, and the new messages sealed for its phones.
 
 mod approval;
 mod archive;
@@ -13,6 +13,7 @@ mod key_package_status;
 mod key_share;
 mod list_devices;
 mod notify_devices;
+mod push_message;
 mod push_registration;
 mod register_device;
 mod rename_device;
@@ -38,6 +39,7 @@ pub use key_package_status::{DeviceStash, KeyPackageStatus, StashStatus};
 pub use key_share::{LoadKeyShare, ShareHistoryKey};
 pub use list_devices::{ListDevices, ListedDevice};
 pub use notify_devices::NotifyDevices;
+pub use push_message::PushMessage;
 pub use push_registration::{RegisterPush, UnregisterPush};
 pub use register_device::{RegisterDevice, Registered};
 pub use rename_device::RenameDevice;
