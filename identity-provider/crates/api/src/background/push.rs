@@ -1,5 +1,5 @@
-//! The push notices' alerts: queued by the notifiers as they tell the live sessions, sent by
-//! [`serve_push_alerts`] — see identity-provider/specs/push.md.
+//! The push notices' alerts and the new messages for the phones: queued by the notifiers as they
+//! tell the live sessions, sent by [`serve_push_alerts`] — see identity-provider/specs/push.md.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -10,6 +10,7 @@ use domain::e2ee::{
     PushAlert, StartOverEnd, StartOverRequest,
 };
 use domain::identity::ActorUri;
+use domain::messaging::{Message, MessageEvent, MessageNotifier};
 use domain::{ApprovalRequestId, DeviceId, SessionId, StartOverRequestId, UserId};
 use time::OffsetDateTime;
 use tokio::sync::mpsc;
@@ -24,17 +25,29 @@ const PUSH_ALERTS_QUEUED: usize = 256;
 /// is dropped.
 const PUSH_ALERTS_UNDER_WAY: usize = 1024;
 
-/// Where the notifiers put what the approved devices should hear of by a push notice. Never waits:
-/// an alert dropped costs a notice, and the WebSocket push it came with went all the same.
+/// What a phone should hear of by a push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Alert {
+    /// A notice to the account's approved devices.
+    Device(PushAlert),
+    /// A new message, to `to`'s phones.
+    Message {
+        to: UserId,
+        event: Box<MessageEvent>,
+    },
+}
+
+/// Where the notifiers put what the phones should hear of by a push. Never waits: an alert
+/// dropped costs a push, and the WebSocket push it came with went all the same.
 #[derive(Clone)]
 pub struct PushAlerts {
-    queue: mpsc::Sender<PushAlert>,
+    queue: mpsc::Sender<Alert>,
     drops: Arc<Mutex<Tally>>,
 }
 
 /// What [`serve_push_alerts`] takes them from.
 pub struct PushAlertQueue {
-    queue: mpsc::Receiver<PushAlert>,
+    queue: mpsc::Receiver<Alert>,
     drops: Arc<Mutex<Tally>>,
 }
 
@@ -54,7 +67,7 @@ pub fn push_alerts() -> (PushAlerts, PushAlertQueue) {
 }
 
 impl PushAlerts {
-    fn submit(&self, alert: PushAlert) {
+    fn submit(&self, alert: Alert) {
         if self.queue.try_send(alert).is_err() {
             dropped(&self.drops);
         }
@@ -71,6 +84,14 @@ impl PushAlerts {
     /// `inner`, an approval request and a start over request queued too.
     pub fn telling_trust(&self, inner: Arc<dyn DeviceTrustNotifier>) -> AlertingTrustNotifier {
         AlertingTrustNotifier {
+            inner,
+            alerts: self.clone(),
+        }
+    }
+
+    /// `inner`, a new message to an account queued too — never the sender's echo.
+    pub fn telling_members(&self, inner: Arc<dyn MessageNotifier>) -> AlertingMessageNotifier {
+        AlertingMessageNotifier {
             inner,
             alerts: self.clone(),
         }
@@ -97,11 +118,11 @@ impl DeviceNotifier for AlertingDeviceNotifier {
         key: &DeviceRootKey,
     ) {
         self.inner.device_joined(owner, actor, device, key);
-        self.alerts.submit(PushAlert {
+        self.alerts.submit(Alert::Device(PushAlert {
             owner,
             device,
             what: Happened::Arrived,
-        });
+        }));
     }
 
     fn key_packages_low(&self, owner: UserId) {
@@ -128,11 +149,11 @@ impl DeviceTrustNotifier for AlertingTrustNotifier {
     ) {
         self.inner
             .approval_requested(owner, to, request, display_name);
-        self.alerts.submit(PushAlert {
+        self.alerts.submit(Alert::Device(PushAlert {
             owner,
             device: request.device,
             what: Happened::AsksACode,
-        });
+        }));
     }
 
     fn approval_message(
@@ -163,11 +184,11 @@ impl DeviceTrustNotifier for AlertingTrustNotifier {
     ) {
         self.inner
             .start_over_requested(owner, to, request, display_name, ready_at);
-        self.alerts.submit(PushAlert {
+        self.alerts.submit(Alert::Device(PushAlert {
             owner,
             device: request.device,
             what: Happened::AsksToStartOver,
-        });
+        }));
     }
 
     fn start_over_cancelled(
@@ -181,6 +202,37 @@ impl DeviceTrustNotifier for AlertingTrustNotifier {
     }
 }
 
+pub struct AlertingMessageNotifier {
+    inner: Arc<dyn MessageNotifier>,
+    alerts: PushAlerts,
+}
+
+impl MessageNotifier for AlertingMessageNotifier {
+    fn message(&self, to: UserId, event: &MessageEvent) {
+        self.inner.message(to, event);
+        self.alerts.submit(Alert::Message {
+            to,
+            event: Box::new(event.clone()),
+        });
+    }
+
+    fn echo(&self, to: UserId, event: &MessageEvent) {
+        self.inner.echo(to, event);
+    }
+
+    fn edited(&self, to: UserId, message: &Message) {
+        self.inner.edited(to, message);
+    }
+
+    fn edit_echoed(&self, to: UserId, message: &Message) {
+        self.inner.edit_echoed(to, message);
+    }
+
+    fn delivery_failed(&self, to: UserId, message: &Message) {
+        self.inner.delivery_failed(to, message);
+    }
+}
+
 /// Takes the alerts as they come and hands each to `notify` — an arrival once `arrival_delay` is
 /// past, so a device approved meanwhile is told of no more —, until `stop`. Best effort: what
 /// waits or is under way then is dropped with the instance.
@@ -190,7 +242,7 @@ pub async fn serve_push_alerts<Notify, Told>(
     arrival_delay: Duration,
     stop: CancellationToken,
 ) where
-    Notify: Fn(PushAlert) -> Told,
+    Notify: Fn(Alert) -> Told,
     Told: Future<Output = ()> + Send + 'static,
 {
     let mut under_way = JoinSet::new();
@@ -203,9 +255,9 @@ pub async fn serve_push_alerts<Notify, Told>(
             next = queue.queue.recv() => match next {
                 Some(_) if under_way.len() >= PUSH_ALERTS_UNDER_WAY => dropped(&queue.drops),
                 Some(alert) => {
-                    let wait = match alert.what {
-                        Happened::Arrived => arrival_delay,
-                        Happened::AsksACode | Happened::AsksToStartOver => Duration::ZERO,
+                    let wait = match &alert {
+                        Alert::Device(PushAlert { what: Happened::Arrived, .. }) => arrival_delay,
+                        Alert::Device(_) | Alert::Message { .. } => Duration::ZERO,
                     };
                     let told = notify(alert);
                     under_way.spawn(async move {

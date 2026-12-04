@@ -228,11 +228,16 @@ impl Application {
             Arc::new(infrastructure::postgres::PgConversations::new(pool.clone()));
         let messages: Arc<dyn domain::messaging::Messages> =
             Arc::new(infrastructure::postgres::PgMessages::new(pool.clone()));
+        // What the phones hear of by a push too, as their apps, closed, hear nothing on the
+        // WebSocket: a new message, a device that arrived, asks a code or asks to start over.
+        let (push_alerts, push_alert_queue) = api::background::push_alerts();
         let message_notifier: Arc<dyn domain::messaging::MessageNotifier> =
-            Arc::new(infrastructure::realtime::HubMessageNotifier::new(
-                Arc::clone(&hub),
-                Arc::clone(&broker_arc),
-            ));
+            Arc::new(push_alerts.telling_members(Arc::new(
+                infrastructure::realtime::HubMessageNotifier::new(
+                    Arc::clone(&hub),
+                    Arc::clone(&broker_arc),
+                ),
+            )));
         let group_notifier: Arc<dyn domain::messaging::GroupNotifier> = Arc::new(
             infrastructure::realtime::HubGroupNotifier::new(Arc::clone(&hub)),
         );
@@ -479,9 +484,6 @@ impl Application {
             max_lifetime: time::Duration::try_from(config.e2ee_keypackage_lifetime)
                 .map_err(|e| anyhow::anyhow!("KeyPackage lifetime: {e}"))?,
         };
-        // A device that arrived, asks a code or asks to start over is told to the approved phones
-        // by a push notice too, as their apps, closed, hear nothing on the WebSocket.
-        let (push_alerts, push_alert_queue) = api::background::push_alerts();
         let device_notifier: Arc<dyn domain::e2ee::DeviceNotifier> =
             Arc::new(push_alerts.telling_devices(Arc::new(
                 infrastructure::realtime::HubDeviceNotifier::new(Arc::clone(&hub)),
@@ -534,12 +536,24 @@ impl Application {
             Arc::new(infrastructure::postgres::PgClientSignIns::new(pool.clone()));
         let sessions: Arc<dyn domain::auth::Sessions> =
             Arc::new(infrastructure::postgres::PgSessions::new(pool.clone()));
+        let relays: Arc<dyn domain::e2ee::PushRelays> =
+            Arc::new(infrastructure::push::ExpoRelays::new(url_policy));
         let notify_devices = Arc::new(application::e2ee::NotifyDevices::new(
             Arc::clone(&approvals),
             Arc::clone(&approval_requests),
             Arc::clone(&sessions),
             Arc::clone(&push_registrations),
-            Arc::new(infrastructure::push::ExpoRelays::new(url_policy)),
+            Arc::clone(&relays),
+        ));
+        let push_message = Arc::new(application::e2ee::PushMessage::new(
+            Arc::clone(&accounts),
+            Arc::clone(&conversations),
+            Arc::clone(&board),
+            Arc::clone(&approvals),
+            Arc::clone(&sessions),
+            Arc::clone(&push_registrations),
+            Arc::new(infrastructure::push::HpkePushSealer),
+            relays,
         ));
         let session_notifier: Arc<dyn domain::auth::SessionNotifier> = Arc::new(
             infrastructure::realtime::HubSessionNotifier::new(Arc::clone(&hub)),
@@ -1331,12 +1345,20 @@ impl Application {
         ));
 
         // Reap MLS KeyPackages and Welcomes past their use.
-        // The push notices, an arrival's once it waited its delay.
+        // The pushes to the phones, an arrival's once it waited its delay.
         tasks.spawn(api::background::serve_push_alerts(
             push_alert_queue,
             move |alert| {
-                let notify = Arc::clone(&notify_devices);
-                async move { notify.execute(alert, time::OffsetDateTime::now_utc()).await }
+                let (notify, push) = (Arc::clone(&notify_devices), Arc::clone(&push_message));
+                async move {
+                    let now = time::OffsetDateTime::now_utc();
+                    match alert {
+                        api::background::Alert::Device(alert) => notify.execute(alert, now).await,
+                        api::background::Alert::Message { to, event } => {
+                            push.execute(to, &event, now).await
+                        }
+                    }
+                }
             },
             std::time::Duration::try_from(domain::e2ee::ARRIVAL_NOTICE_DELAY)
                 .expect("a positive delay"),

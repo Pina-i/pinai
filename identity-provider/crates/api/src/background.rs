@@ -408,8 +408,8 @@ async fn take_reset_requests(
 mod push;
 
 pub use push::{
-    AlertingDeviceNotifier, AlertingTrustNotifier, PushAlertQueue, PushAlerts, push_alerts,
-    serve_push_alerts,
+    Alert, AlertingDeviceNotifier, AlertingMessageNotifier, AlertingTrustNotifier, PushAlertQueue,
+    PushAlerts, push_alerts, serve_push_alerts,
 };
 
 #[cfg(test)]

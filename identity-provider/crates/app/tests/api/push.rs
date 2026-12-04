@@ -1,16 +1,18 @@
 //! A device asking to start over, then asking a code, wakes the approved device by a push notice
-//! through the relay it named — what it says, and nothing of whom.
+//! through the relay it named — what it says, and nothing of whom; a new message wakes it sealed.
 
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::approvals::Device;
-use crate::helpers::another_browser;
 use crate::helpers::spawn_app;
+use crate::helpers::{Account, TestApp, another_browser};
 use crate::key_shares::first_device;
 use crate::start_over::ask_to_start_over;
 
@@ -90,5 +92,82 @@ async fn a_device_asking_to_start_over_then_a_code_wakes_the_approved_laptop() {
         "Web client".to_owned(),
     ] {
         assert!(!said.contains(&whom), "{said}");
+    }
+}
+
+async fn dm(app: &TestApp, from: &Account, to: &Account, ciphertext: &[u8]) -> Value {
+    let (sent, body) = app
+        .send(
+            Method::POST,
+            from,
+            "/api/dm",
+            json!({ "recipient_address": to.address(app), "mls_ciphertext": B64.encode(ciphertext) }),
+        )
+        .await;
+    assert_eq!(sent, StatusCode::CREATED, "{body}");
+    body
+}
+
+/// Bob's message wakes Alice's approved laptop with the message sealed for it, data-only: no
+/// words, no name, nothing of the message in the clear. Alice's own message wakes none of hers.
+#[tokio::test]
+async fn a_new_message_wakes_the_recipients_approved_device_sealed_for_it_never_the_senders() {
+    let app = spawn_app().await;
+    let relay = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/send"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "data": [{ "status": "ok", "id": "ticket" }] })),
+        )
+        .mount(&relay)
+        .await;
+    let (laptop, _) = first_device(&app).await;
+    let alice = laptop.session.clone();
+    let bob = app.sign_up("bob").await;
+    app.send(
+        Method::PUT,
+        &alice,
+        &format!("/api/keys/devices/{}/push", laptop.id),
+        json!({ "relay": format!("{}/send", relay.uri()), "token": "ExponentPushToken[laptop]" }),
+    )
+    .await;
+    for who in [&alice, &bob] {
+        app.send(
+            Method::PATCH,
+            who,
+            "/api/privacy",
+            json!({ "contact_policy": "everyone" }),
+        )
+        .await;
+    }
+    dm(&app, &alice, &bob, b"alice's own").await;
+    let sent = dm(&app, &bob, &alice, b"bob's words, MLS-sealed").await;
+    let pushes = heard(&relay, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    assert_eq!(relay.received_requests().await.unwrap().len(), 1);
+    let pushed = &pushes[0][0];
+    let sealed = B64
+        .decode(pushed["data"]["sealed"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        pushed,
+        &json!({
+            "to": "ExponentPushToken[laptop]",
+            "data": { "kind": "message", "sealed": pushed["data"]["sealed"] },
+            "priority": "high",
+            "ttl": 3600,
+        })
+    );
+    assert!(sealed.len() > 32 + 16, "enc, then a ciphertext and its tag");
+    let said = serde_json::to_string(&pushes).unwrap();
+    for clear in [
+        sent["id"].as_str().unwrap().to_owned(),
+        sent["conversation_id"].as_str().unwrap().to_owned(),
+        B64.encode(b"bob's words, MLS-sealed"),
+        bob.actor_uri.clone(),
+    ] {
+        assert!(!said.contains(&clear), "{said}");
     }
 }
