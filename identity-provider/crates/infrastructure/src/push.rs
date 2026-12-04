@@ -1,6 +1,8 @@
 //! Push notices handed to the relay each device named, in Expo's message format — the relay
 //! protocol of identity-provider/specs/push.md, which a relay of our own takes too.
 
+mod seal;
+
 use anyhow::Context;
 use domain::e2ee::{
     Delivery, PUSH_CHANNEL, PUSH_MESSAGE_MAX_BYTES, PUSH_NOTICE_TTL, PushNotice, PushRegistration,
@@ -11,6 +13,8 @@ use federation_transport::http::{client, read_capped, screen_url};
 use reqwest::header::ACCEPT;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+pub use seal::HpkePushSealer;
 
 /// Every relay asked through the federation's screened client: a relay's address is one a device
 /// chose, so private space, redirects and slow answers are refused as a peer's are.

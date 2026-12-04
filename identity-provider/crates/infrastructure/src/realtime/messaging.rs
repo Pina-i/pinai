@@ -38,8 +38,13 @@ impl HubMessageNotifier {
 }
 
 fn new_dm(event: &MessageEvent) -> WsEvent {
+    WsEvent::NewDm(dm_payload(event))
+}
+
+/// What `new_dm` carries, which a message's push carries too.
+pub(crate) fn dm_payload(event: &MessageEvent) -> DmPayload {
     let m = &event.message;
-    WsEvent::NewDm(DmPayload {
+    DmPayload {
         message_id: m.id.as_uuid(),
         conversation_id: m.conversation.as_uuid(),
         kind: event.kind.as_str().to_owned(),
@@ -59,7 +64,7 @@ fn new_dm(event: &MessageEvent) -> WsEvent {
             })
             .collect(),
         client_id: event.client_id.clone(),
-    })
+    }
 }
 
 fn edited(message: &Message) -> Option<WsEvent> {

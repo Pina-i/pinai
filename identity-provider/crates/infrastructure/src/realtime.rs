@@ -18,8 +18,10 @@ use uuid::Uuid;
 
 pub use device_trust::HubDeviceTrustNotifier;
 pub use devices::HubDeviceNotifier;
+pub(crate) use events::DmPayload;
 pub use groups::HubGroupNotifier;
 pub use messaging::HubMessageNotifier;
+pub(crate) use messaging::dm_payload;
 pub use mls::HubMlsNotifier;
 pub use presence::HubPresenceNotifier;
 pub use profile::HubProfileNotifier;
