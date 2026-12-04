@@ -4,13 +4,12 @@ use std::collections::HashMap;
 
 use domain::identity::{Accounts, ActorUri, RemoteActors};
 use domain::messaging::{
-    Conversations, EventWindow, GroupEvents, HistoryCursor, Message, Messages, MessagingError,
-    NamedEvent,
+    Conversations, GroupEvents, HistoryCursor, Message, Messages, MessagingError, NamedEvent,
 };
 use domain::{ConversationId, UserId};
 use time::OffsetDateTime;
 
-use super::shared::{caller, name_event, sender_name};
+use super::shared::{caller, name_event, reader_window, sender_name};
 
 pub struct HistoryEntry {
     pub message: Message,
@@ -74,21 +73,7 @@ impl LoadHistory {
         include_events: bool,
     ) -> Result<Vec<TimelineEntry>, MessagingError> {
         let reader = caller(&*self.accounts, reader).await?;
-        let held = self.conversations.memberships(conversation).await?;
-        let mine = held
-            .iter()
-            .find(|m| m.member.actor_uri == reader.actor_uri)
-            .ok_or(MessagingError::ConversationNotFound)?;
-        let departure = match mine.is_active() {
-            true => None,
-            false => {
-                self.conversations
-                    .departure(conversation, &reader.actor_uri)
-                    .await?
-            }
-        };
-        let window = EventWindow::for_reader(mine, departure.as_ref())
-            .ok_or(MessagingError::ConversationNotFound)?;
+        let window = reader_window(&*self.conversations, &reader.actor_uri, conversation).await?;
         let limit = limit.unwrap_or(50).min(100);
         let page = self
             .messages

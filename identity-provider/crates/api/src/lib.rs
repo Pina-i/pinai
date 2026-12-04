@@ -26,6 +26,7 @@ mod people;
 mod presence;
 mod privacy;
 mod profile;
+mod push;
 pub mod rate_limit;
 mod reset;
 mod second_factor;
@@ -54,14 +55,14 @@ use application::e2ee::{
     ClaimWelcomes, ClearArchive, CloseApprovalRequest, EndStartOver, KeyPackageStatus,
     ListApprovalRequests, ListDevices, LoadGroupInfo, LoadHistoryKey, LoadKeyShare, LoadStartOver,
     OpenApprovalRequest, PostApprovalMessage, ReadApprovalMessages, ReadArchive, ReceiveCommit,
-    ReceiveWelcome, RegisterDevice, RenameDevice, ReportHistoryKey, RevokeDevice, SendWelcome,
-    SetHistoryKey, ShareHistoryKey, UploadKeyPackages,
+    ReceiveWelcome, RegisterDevice, RegisterPush, RenameDevice, ReportHistoryKey, RevokeDevice,
+    SendWelcome, SetHistoryKey, ShareHistoryKey, UnregisterPush, UploadKeyPackages,
 };
 use application::identity::{DescribeInstance, EditIntro, FindAccount, ShowIntro, WebFinger};
 use application::messaging::{
     AddGroupMember, CreateGroup, DeliverDirectMessage, DismissGroup, EditMessage,
     ListConversations, ListGroupMembers, LoadHistory, MarkRead, OpenAttachment, ReadBlob,
-    ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
+    ReadMessage, ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
     SendDirectMessage, SendGroupMessage, ServePeerContent, SetMemberRole, UploadAttachments,
 };
 use application::presence::{
@@ -191,6 +192,7 @@ pub struct AppState {
     pub send_group_message: Arc<SendGroupMessage>,
     pub edit_message: Arc<EditMessage>,
     pub load_history: Arc<LoadHistory>,
+    pub read_message: Arc<ReadMessage>,
     pub mark_read: Arc<MarkRead>,
     pub list_conversations: Arc<ListConversations>,
     pub create_group: Arc<CreateGroup>,
@@ -209,6 +211,8 @@ pub struct AppState {
     pub list_devices: Arc<ListDevices>,
     pub revoke_device: Arc<RevokeDevice>,
     pub rename_device: Arc<RenameDevice>,
+    pub register_push: Arc<RegisterPush>,
+    pub unregister_push: Arc<UnregisterPush>,
     pub report_history_key: Arc<ReportHistoryKey>,
     pub approve_device: Arc<ApproveDevice>,
     /// The code handshake's relay between two devices of an account.
@@ -355,6 +359,10 @@ pub fn router(state: AppState) -> Router {
             put(key_directory::hold_history_key),
         )
         .route(
+            "/api/keys/devices/{device_id}/push",
+            put(push::register).delete(push::unregister),
+        )
+        .route(
             "/api/keys/devices/{device_id}/approvals",
             post(approvals::approve),
         )
@@ -441,6 +449,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/dm/{conversation_id}", get(messaging::history))
         .route("/api/dm/{conversation_id}/read", post(messaging::mark_read))
+        .route(
+            "/api/dm/{conversation_id}/messages/{message_id}",
+            get(messaging::message),
+        )
         .route("/api/dm/{message_id}/edit", patch(messaging::edit))
         .route("/api/groups", post(groups::create))
         .route(

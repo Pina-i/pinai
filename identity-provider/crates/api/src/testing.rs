@@ -14,8 +14,8 @@ use application::e2ee::{
     ClaimWelcomes, ClearArchive, CloseApprovalRequest, EndStartOver, KeyPackageStatus,
     ListApprovalRequests, ListDevices, LoadGroupInfo, LoadHistoryKey, LoadKeyShare, LoadStartOver,
     OpenApprovalRequest, PostApprovalMessage, ReadApprovalMessages, ReadArchive, ReceiveCommit,
-    ReceiveWelcome, RegisterDevice, RenameDevice, ReportHistoryKey, RevokeDevice, SendWelcome,
-    SetHistoryKey, ShareHistoryKey, UploadKeyPackages,
+    ReceiveWelcome, RegisterDevice, RegisterPush, RenameDevice, ReportHistoryKey, RevokeDevice,
+    SendWelcome, SetHistoryKey, ShareHistoryKey, UnregisterPush, UploadKeyPackages,
 };
 use application::identity::{
     DescribeInstance, EditIntro, FindAccount, IntroInForce, ShowIntro, WebFinger,
@@ -23,7 +23,7 @@ use application::identity::{
 use application::messaging::{
     AddGroupMember, CreateGroup, DeliverDirectMessage, DismissGroup, EditMessage,
     ListConversations, ListGroupMembers, LoadHistory, MarkRead, OpenAttachment, ReadBlob,
-    ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
+    ReadMessage, ReceiveEdit, ReceiveGroupChange, ReceiveMessage, RemoveGroupMember, RenameGroup,
     SendDirectMessage, SendGroupMessage, ServePeerContent, SetMemberRole, UploadAttachments,
 };
 use application::presence::{
@@ -755,6 +755,12 @@ impl TestApp {
                 store.clone(),
                 store.clone(),
             )),
+            read_message: Arc::new(ReadMessage::new(
+                accounts.clone(),
+                remote_actors.clone(),
+                store.clone(),
+                store.clone(),
+            )),
             mark_read: Arc::new(MarkRead::new(accounts.clone(), store.clone())),
             list_conversations: Arc::new(ListConversations::new(accounts.clone(), store.clone())),
             create_group: Arc::new(CreateGroup::new(
@@ -856,6 +862,8 @@ impl TestApp {
                 trust_notifier.clone(),
             )),
             rename_device: Arc::new(RenameDevice::new(keys.clone(), sign_in.sessions.clone())),
+            register_push: Arc::new(RegisterPush::new(keys.clone(), sign_in.sessions.clone())),
+            unregister_push: Arc::new(UnregisterPush::new(keys.clone(), sign_in.sessions.clone())),
             report_history_key: Arc::new(ReportHistoryKey::new(
                 sign_in.sessions.clone(),
                 keys.clone(),

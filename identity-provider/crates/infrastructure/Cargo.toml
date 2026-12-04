@@ -24,6 +24,7 @@ federation-transport = { workspace = true }
 futures-core         = { workspace = true }
 futures-util         = { workspace = true }
 hmac                 = { workspace = true }
+hpke-rs              = { workspace = true }
 jwt-utils            = { workspace = true }
 lettre               = { workspace = true }
 
@@ -52,6 +53,7 @@ aws-sdk-s3           = "1"
 redis                = { version = "0.27", features = ["aio", "tokio-comp", "connection-manager"] }
 
 [dev-dependencies]
+hkdf            = { workspace = true }
 domain          = { package = "idp-domain", path = "../domain", features = ["test-utils"] }
 http-signatures = { workspace = true }
 tokio    = { workspace = true }

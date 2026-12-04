@@ -1682,3 +1682,450 @@ async fn a_label_the_client_composed_follows_the_device_through_registrations_an
         "a User-Agent never renames a named device"
     );
 }
+
+mod push {
+    use domain::e2ee::testing::{InMemoryApprovalRequests, RecordingPushRelays};
+    use domain::e2ee::{
+        ApprovalRequest, ApprovalRequests, DeviceRequired, Happened, PushAlert, PushNotice,
+        PushRegistration, PushRegistrations, PushRelay, PushToken,
+    };
+
+    use super::*;
+
+    fn registration() -> PushRegistration {
+        PushRegistration {
+            relay: PushRelay::parse("https://exp.host/--/api/v2/push/send").unwrap(),
+            token: PushToken::parse("ExponentPushToken[phone]").unwrap(),
+        }
+    }
+
+    fn register(w: &World) -> RegisterPush {
+        RegisterPush::new(w.store.clone(), w.sessions.clone())
+    }
+
+    fn unregister(w: &World) -> UnregisterPush {
+        UnregisterPush::new(w.store.clone(), w.sessions.clone())
+    }
+
+    #[tokio::test]
+    async fn a_device_registers_its_pushes_from_its_own_session_then_removes_them() {
+        let w = world();
+        let phone = DeviceId::generate();
+        w.register_as(&w.alice, phone, 1, None, now())
+            .await
+            .unwrap();
+        let bearer = w.signed_in(&w.alice, Some(phone)).await;
+
+        register(&w)
+            .execute(&bearer, phone, &registration(), now())
+            .await
+            .unwrap();
+        let held = w.store.held(w.alice.id).await.unwrap();
+        unregister(&w).execute(&bearer, phone).await.unwrap();
+
+        assert_eq!(held, vec![(phone, registration())]);
+        assert!(w.store.held(w.alice.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_session_that_named_no_device_or_another_registers_nothing() {
+        let w = world();
+        let (phone, laptop) = (DeviceId::generate(), DeviceId::generate());
+        w.register_as(&w.alice, phone, 1, None, now())
+            .await
+            .unwrap();
+        w.register_as(&w.alice, laptop, 2, None, now())
+            .await
+            .unwrap();
+        let (unnamed, laptops) = (
+            w.signed_in(&w.alice, None).await,
+            w.signed_in(&w.alice, Some(laptop)).await,
+        );
+
+        let none = register(&w)
+            .execute(&unnamed, phone, &registration(), now())
+            .await;
+        let another = register(&w)
+            .execute(&laptops, phone, &registration(), now())
+            .await;
+
+        assert!(
+            matches!(none, Err(KeyDirectoryError::DeviceRequired(DeviceRequired))),
+            "{none:?}"
+        );
+        assert!(
+            matches!(another, Err(KeyDirectoryError::NotTheSessionsDevice)),
+            "{another:?}"
+        );
+        assert!(w.store.held(w.alice.id).await.unwrap().is_empty());
+    }
+
+    fn at_token(token: &str) -> PushRegistration {
+        PushRegistration {
+            relay: PushRelay::parse("https://exp.host/--/api/v2/push/send").unwrap(),
+            token: PushToken::parse(token).unwrap(),
+        }
+    }
+
+    /// Alice's phone, approved by her words and signed in, with its registration; her tablet,
+    /// approved too but signed out; a laptop nobody approved, signed in and registered.
+    struct Told {
+        w: World,
+        store: Arc<InMemoryKeyDirectory>,
+        requests: Arc<InMemoryApprovalRequests>,
+        relays: Arc<RecordingPushRelays>,
+        notify: NotifyDevices,
+        phone: DeviceId,
+        laptop: DeviceId,
+    }
+
+    async fn told() -> Told {
+        let w = world();
+        let keys = Arc::new(InMemoryArchive::default());
+        let requests = Arc::new(InMemoryApprovalRequests::default());
+        let store =
+            Arc::new(InMemoryKeyDirectory::keyed_by(keys.clone()).relaying(requests.clone()));
+        let (phone, tablet, laptop) = (
+            DeviceId::generate(),
+            DeviceId::generate(),
+            DeviceId::generate(),
+        );
+        let unnamed = w.signed_in(&w.alice, None).await;
+        for (device, root) in [(phone, 1), (tablet, 2), (laptop, 3)] {
+            w.registering_over(store.clone())
+                .execute(&unnamed, device, key(root), None, &unlabelled(), now())
+                .await
+                .unwrap();
+        }
+        keys.replace(w.alice.id, &first_history_key(), phone, now())
+            .await
+            .unwrap();
+        for device in [phone, tablet] {
+            store
+                .approved_by_words(w.alice.id, device, &first_history_key())
+                .await;
+        }
+        for (device, token) in [
+            (phone, "ExponentPushToken[phone]"),
+            (tablet, "ExponentPushToken[tablet]"),
+            (laptop, "ExponentPushToken[laptop]"),
+        ] {
+            store
+                .set(w.alice.id, device, Some(device), &at_token(token), now())
+                .await
+                .unwrap();
+        }
+        w.signed_in(&w.alice, Some(phone)).await;
+        w.signed_in(&w.alice, Some(laptop)).await;
+        let relays = Arc::new(RecordingPushRelays::default());
+        let notify = NotifyDevices::new(
+            store.clone(),
+            requests.clone(),
+            w.sessions.clone(),
+            store.clone(),
+            relays.clone(),
+        );
+        Told {
+            w,
+            store,
+            requests,
+            relays,
+            notify,
+            phone,
+            laptop,
+        }
+    }
+
+    impl Told {
+        fn alert(&self, device: DeviceId, what: Happened) -> PushAlert {
+            PushAlert {
+                owner: self.w.alice.id,
+                device,
+                what,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_device_asking_a_code_wakes_the_approved_phone_signed_in_and_no_other() {
+        let t = told().await;
+
+        t.notify
+            .execute(t.alert(t.laptop, Happened::AsksACode), now())
+            .await;
+        t.notify
+            .execute(t.alert(t.laptop, Happened::AsksToStartOver), now())
+            .await;
+
+        assert_eq!(
+            t.relays.tokens_sent(),
+            vec![
+                (
+                    "ExponentPushToken[phone]".to_owned(),
+                    PushNotice::DeviceWaiting
+                ),
+                ("ExponentPushToken[phone]".to_owned(), PushNotice::StartOver),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_arrival_is_told_only_while_the_device_still_waits() {
+        let t = told().await;
+        t.notify
+            .execute(t.alert(t.laptop, Happened::Arrived), now())
+            .await;
+        let laptop = t.store.find(t.laptop).await.unwrap().unwrap();
+        t.requests
+            .open(&ApprovalRequest::open_for(&laptop, now()).unwrap())
+            .await
+            .unwrap();
+
+        t.notify
+            .execute(t.alert(t.laptop, Happened::Arrived), now())
+            .await;
+        t.notify
+            .execute(t.alert(t.phone, Happened::Arrived), now())
+            .await;
+
+        assert_eq!(
+            t.relays.tokens_sent(),
+            vec![(
+                "ExponentPushToken[phone]".to_owned(),
+                PushNotice::DeviceWaiting
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_registration_the_relay_no_longer_reaches_is_forgotten() {
+        let t = told().await;
+        t.relays
+            .no_longer_reaching(&PushToken::parse("ExponentPushToken[phone]").unwrap());
+
+        t.notify
+            .execute(t.alert(t.laptop, Happened::AsksACode), now())
+            .await;
+
+        let held = t.store.held(t.w.alice.id).await.unwrap();
+        assert!(
+            held.iter().all(|(device, _)| *device != t.phone),
+            "{held:?}"
+        );
+        assert_eq!(held.len(), 2);
+    }
+}
+
+mod message_pushes {
+    use domain::e2ee::testing::{RecordingPushRelays, VisiblePushSealer};
+    use domain::e2ee::{PushRegistration, PushRegistrations, PushRelay, PushToken};
+    use domain::messaging::testing::InMemoryMessaging;
+    use domain::messaging::{
+        ConversationKind, Conversations, DeliveryStatus, GroupName, Member, Message, MessageEvent,
+        MlsCiphertext, Role,
+    };
+    use domain::presence::{PresenceBoard, PresenceState};
+    use domain::{ConversationId, MessageId};
+
+    use super::*;
+
+    fn at_token(token: &str) -> PushRegistration {
+        PushRegistration {
+            relay: PushRelay::parse("https://exp.host/--/api/v2/push/send").unwrap(),
+            token: PushToken::parse(token).unwrap(),
+        }
+    }
+
+    /// Alice's phone, approved, signed in and holding an HPKE key; her tablet, approved and
+    /// signed in, with no HPKE key; a laptop nobody approved, signed in with a key. Each
+    /// registered.
+    struct Pushing {
+        w: World,
+        store: Arc<InMemoryKeyDirectory>,
+        board: Arc<PresenceBoard>,
+        messaging: Arc<InMemoryMessaging>,
+        relays: Arc<RecordingPushRelays>,
+        push: PushMessage,
+        phone: DeviceId,
+    }
+
+    async fn pushing() -> Pushing {
+        let w = world();
+        let keys = Arc::new(InMemoryArchive::default());
+        let store = Arc::new(InMemoryKeyDirectory::keyed_by(keys.clone()));
+        let (phone, tablet, laptop) = (
+            DeviceId::generate(),
+            DeviceId::generate(),
+            DeviceId::generate(),
+        );
+        let unnamed = w.signed_in(&w.alice, None).await;
+        for (device, root, brought) in [
+            (phone, 1, Some(hpke(&w.alice, phone, 1, 11))),
+            (tablet, 2, None),
+            (laptop, 3, Some(hpke(&w.alice, laptop, 3, 13))),
+        ] {
+            w.registering_over(store.clone())
+                .execute(&unnamed, device, key(root), brought, &unlabelled(), now())
+                .await
+                .unwrap();
+        }
+        keys.replace(w.alice.id, &first_history_key(), phone, now())
+            .await
+            .unwrap();
+        for device in [phone, tablet] {
+            store
+                .approved_by_words(w.alice.id, device, &first_history_key())
+                .await;
+        }
+        for (device, token) in [
+            (phone, "ExponentPushToken[phone]"),
+            (tablet, "ExponentPushToken[tablet]"),
+            (laptop, "ExponentPushToken[laptop]"),
+        ] {
+            store
+                .set(w.alice.id, device, Some(device), &at_token(token), now())
+                .await
+                .unwrap();
+            w.signed_in(&w.alice, Some(device)).await;
+        }
+        let board = Arc::new(PresenceBoard::default());
+        let messaging = Arc::new(InMemoryMessaging::default());
+        let relays = Arc::new(RecordingPushRelays::default());
+        let push = PushMessage::new(
+            Arc::new(InMemoryAccounts::with([w.alice.clone(), w.bob.clone()])),
+            messaging.clone(),
+            board.clone(),
+            store.clone(),
+            w.sessions.clone(),
+            store.clone(),
+            Arc::new(VisiblePushSealer),
+            relays.clone(),
+        );
+        Pushing {
+            w,
+            store,
+            board,
+            messaging,
+            relays,
+            push,
+            phone,
+        }
+    }
+
+    fn sent(by: &Account, conversation: ConversationId, kind: ConversationKind) -> MessageEvent {
+        MessageEvent {
+            message: Message {
+                id: MessageId::generate(),
+                conversation,
+                sender: by.actor_uri.clone(),
+                ciphertext: MlsCiphertext::parse(vec![7; 300]).unwrap(),
+                activity_uri: "https://idp.test/activities/1".into(),
+                delivery: DeliveryStatus::Delivered,
+                created_at: now(),
+                edited_at: None,
+                reply_to: None,
+                attachments: Vec::new(),
+            },
+            kind,
+            sender_address: by.username.clone(),
+            sender_display_name: Some("Bob".into()),
+            client_id: None,
+        }
+    }
+
+    impl Pushing {
+        fn bobs_message(&self) -> MessageEvent {
+            sent(
+                &self.w.bob,
+                ConversationId::generate(),
+                ConversationKind::Dm,
+            )
+        }
+
+        /// What the visible sealer writes of the whole message, but its ciphertext.
+        fn whole(&self, event: &MessageEvent, group: &str) -> String {
+            format!("{} message {} {group} ", self.phone, event.message.id)
+        }
+
+        fn sealed_to_the_phone_only(&self) -> String {
+            let sent = self.relays.sealed_sent();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "ExponentPushToken[phone]");
+            sent[0].1.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_goes_sealed_to_the_approved_phone_signed_in_with_an_hpke_key_only() {
+        let p = pushing().await;
+        let event = p.bobs_message();
+
+        p.push.execute(p.w.alice.id, &event, now()).await;
+
+        let sealed = p.sealed_to_the_phone_only();
+        assert!(sealed.starts_with(&p.whole(&event, "-")), "{sealed}");
+        assert!(p.relays.tokens_sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_senders_own_copy_and_a_busy_recipient_wake_no_phone() {
+        let p = pushing().await;
+        let own = sent(&p.w.alice, ConversationId::generate(), ConversationKind::Dm);
+
+        p.push.execute(p.w.alice.id, &own, now()).await;
+        p.board.set(&p.w.alice.actor_uri, PresenceState::Dnd);
+        p.push.execute(p.w.alice.id, &p.bobs_message(), now()).await;
+
+        assert!(p.relays.sealed_sent().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_group_message_carries_the_groups_name() {
+        let p = pushing().await;
+        let roster = [&p.w.alice, &p.w.bob].map(|who| Member {
+            actor_uri: who.actor_uri.clone(),
+            role: Role::Member,
+        });
+        let group = p
+            .messaging
+            .create_group(Some(&GroupName::parse("Hikers").unwrap()), &roster)
+            .await
+            .unwrap();
+        let event = sent(&p.w.bob, group.id, ConversationKind::Group);
+
+        p.push.execute(p.w.alice.id, &event, now()).await;
+
+        let sealed = p.sealed_to_the_phone_only();
+        assert!(sealed.starts_with(&p.whole(&event, "Hikers")), "{sealed}");
+    }
+
+    #[tokio::test]
+    async fn a_message_too_large_for_a_push_goes_as_its_ids() {
+        let p = pushing().await;
+        p.relays.taking_at_most(200);
+        let event = p.bobs_message();
+
+        p.push.execute(p.w.alice.id, &event, now()).await;
+
+        assert_eq!(
+            p.sealed_to_the_phone_only(),
+            format!("{} message-ref {}", p.phone, event.message.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_registration_the_relay_no_longer_reaches_is_forgotten() {
+        let p = pushing().await;
+        p.relays
+            .no_longer_reaching(&PushToken::parse("ExponentPushToken[phone]").unwrap());
+
+        p.push.execute(p.w.alice.id, &p.bobs_message(), now()).await;
+
+        let held = p.store.held(p.w.alice.id).await.unwrap();
+        assert!(
+            held.iter().all(|(device, _)| *device != p.phone),
+            "{held:?}"
+        );
+        assert_eq!(held.len(), 2);
+    }
+}

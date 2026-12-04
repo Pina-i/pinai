@@ -8,6 +8,7 @@ mod groups;
 mod list_conversations;
 mod load_history;
 mod mark_read;
+mod read_message;
 mod receive_edit;
 mod receive_message;
 mod send_direct_message;
@@ -28,6 +29,7 @@ pub use groups::{
 pub use list_conversations::ListConversations;
 pub use load_history::{HistoryEntry, LoadHistory, TimelineEntry};
 pub use mark_read::MarkRead;
+pub use read_message::ReadMessage;
 pub use receive_edit::{IncomingEdit, ReceiveEdit};
 pub use receive_message::{IncomingMessage, ReceiveMessage};
 pub use send_direct_message::{DirectMessageCommand, SendDirectMessage, Sent};

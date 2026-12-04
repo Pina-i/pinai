@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use application::messaging::{
     DeliverDirectMessage, DirectMessageCommand, EditMessage, GroupMessageCommand, HistoryEntry,
-    ListConversations, LoadHistory, MarkRead, SendDirectMessage, SendGroupMessage, TimelineEntry,
+    ListConversations, LoadHistory, MarkRead, ReadMessage, SendDirectMessage, SendGroupMessage,
+    TimelineEntry,
 };
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -343,6 +344,25 @@ pub async fn history(
             })
             .collect(),
     ))
+}
+
+/// `GET /api/dm/{conversation_id}/messages/{message_id}`: the history's row, the conversation
+/// left unread.
+pub async fn message(
+    State(read): State<Arc<ReadMessage>>,
+    Authenticated(user): Authenticated,
+    Path((conversation, message)): Path<(Uuid, Uuid)>,
+) -> Result<Json<TimelineItemBody>, ApiError> {
+    let HistoryEntry {
+        message,
+        sender_display_name,
+    } = read
+        .execute(user, conversation.into(), message.into())
+        .await?;
+    Ok(Json(TimelineItemBody::Message(MessageBody::new(
+        message,
+        sender_display_name,
+    ))))
 }
 
 /// `POST /api/dm/{conversation_id}/read`

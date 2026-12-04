@@ -45,6 +45,8 @@ totp-rs    = { version = "5", features = ["otpauth"] }
 hmac       = "0.12"
 sha2       = "0.10"
 hkdf          = "0.12"
+# HPKE as the clients' openmls seals it: the same implementation, over RustCrypto.
+hpke-rs    = { version = "0.6", features = ["rustcrypto", "std"] }
 subtle     = "2"
 base32     = "0.5"
 argon2     = "0.5"
