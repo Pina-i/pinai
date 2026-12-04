@@ -54,7 +54,7 @@ impl PushSealer for HpkePushSealer {
 enum Plaintext<'a> {
     #[serde(rename = "message")]
     Whole {
-        message: DmPayload,
+        message: Box<DmPayload>,
         sender_actor_uri: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         group_name: Option<&'a str>,
@@ -69,7 +69,7 @@ enum Plaintext<'a> {
 fn plaintext(message: PushedMessage<'_>) -> anyhow::Result<Vec<u8>> {
     let plaintext = match message {
         PushedMessage::Whole { event, group_name } => Plaintext::Whole {
-            message: dm_payload(event),
+            message: Box::new(dm_payload(event)),
             sender_actor_uri: event.message.sender.as_str(),
             group_name,
         },

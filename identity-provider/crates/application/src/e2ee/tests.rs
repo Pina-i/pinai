@@ -2034,7 +2034,7 @@ mod message_pushes {
     }
 
     impl Pushing {
-        fn from_bob(&self) -> MessageEvent {
+        fn bobs_message(&self) -> MessageEvent {
             sent(
                 &self.w.bob,
                 ConversationId::generate(),
@@ -2058,7 +2058,7 @@ mod message_pushes {
     #[tokio::test]
     async fn a_message_goes_sealed_to_the_approved_phone_signed_in_with_an_hpke_key_only() {
         let p = pushing().await;
-        let event = p.from_bob();
+        let event = p.bobs_message();
 
         p.push.execute(p.w.alice.id, &event, now()).await;
 
@@ -2074,7 +2074,7 @@ mod message_pushes {
 
         p.push.execute(p.w.alice.id, &own, now()).await;
         p.board.set(&p.w.alice.actor_uri, PresenceState::Dnd);
-        p.push.execute(p.w.alice.id, &p.from_bob(), now()).await;
+        p.push.execute(p.w.alice.id, &p.bobs_message(), now()).await;
 
         assert!(p.relays.sealed_sent().is_empty());
     }
@@ -2103,7 +2103,7 @@ mod message_pushes {
     async fn a_message_too_large_for_a_push_goes_as_its_ids() {
         let p = pushing().await;
         p.relays.taking_at_most(200);
-        let event = p.from_bob();
+        let event = p.bobs_message();
 
         p.push.execute(p.w.alice.id, &event, now()).await;
 
@@ -2119,7 +2119,7 @@ mod message_pushes {
         p.relays
             .no_longer_reaching(&PushToken::parse("ExponentPushToken[phone]").unwrap());
 
-        p.push.execute(p.w.alice.id, &p.from_bob(), now()).await;
+        p.push.execute(p.w.alice.id, &p.bobs_message(), now()).await;
 
         let held = p.store.held(p.w.alice.id).await.unwrap();
         assert!(
