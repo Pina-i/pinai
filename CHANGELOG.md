@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3](https://github.com/Pina-i/pinai/compare/v0.4.2...v0.4.3) - 2026-12-04
+
+### Added
+
+- *(idp)* a member reads one message without marking the conversation read
+- *(idp)* a new message wakes the recipients' phones
+- *(idp)* a device asking a code, waiting or starting over wakes the approved phones
+- *(idp)* a device sets and removes its push registration
+- *(idp)* every instance describes the official mobile app
+- *(idp)* a new message sealed for each of the recipient's phones
+- *(idp)* who hears of a new message, and a sealed one handed to the relay data-only
+- *(idp)* the approved devices told by a push notice
+- *(idp)* who is sent a push notice, and what it says
+- *(idp)* a device's push registration, its relay and token
+- *(idp)* a message sealed with HPKE for each phone's key, as the clients seal key shares
+- *(idp)* push notices handed to the relay in Expo's format
+- *(idp)* device push registrations stored, and dropped with a revoke
+
 ## [0.4.2](https://github.com/Pina-i/pinai/compare/v0.4.1...v0.4.2) - 2026-11-19
 
 ### Added
