@@ -96,7 +96,7 @@ rows below that name the instance don't hold ("What is not protected").
 | Another instance reads a conversation it carries | It carries MLS ciphertext only; it reads what a device it attests for one of its own users is let into ("What is not protected") |
 | The instance puts a leaf key of its own under one of the user's devices' credentials, in a KeyPackage it serves, to read a conversation in that device's place | Every leaf credential carries the device's leaf binding, its DRK's signature over the leaf's signature key (§ 3.4), and every device checks it on every add and on every leaf it meets: without the DRK's private half, the instance makes none |
 | A peer instance serves a forged KeyPackage for one of its users | The leaf credential carries the peer's attestation, verified against its JWKS, and the leaf binding, verified against the attested DRK (§ 3.4). A device the peer attests for itself is its users' trust ceiling, as below |
-| The instance slips a device of its own into the user's existing conversations | Shown, not prevented — the price of a user who lost every device coming back (§ 6.14). The user's devices add only devices they approved (§ 3.9), but a device can commit itself in: the instance can bring one in through a faked start over, or by attesting a device that joins by itself. Each contact there sees "⚠ Alice is now writing from a new device." unless the newcomer's leaf proves its approval — the words a leaf of the account already there carries, or a code by such a device's DRK (§ 3.4) —, which the instance can't sign; the user's own devices still there announce it and commit it out (§ 3.4, § 3.9). Someone with only the password can't: the instance takes an external commit only from a device approved under the current history key, so they would have to start over, which waits until none of the user's devices has been used for 7 days (§ 3.12) |
+| The instance slips a device of its own into the user's existing conversations | Shown, not prevented — the price of a user who lost every device coming back (§ 6.14). The user's devices add only devices they approved (§ 3.9), but a device can commit itself in: the instance can bring one in through a faked start over, or by attesting a device that joins by itself. Each contact there sees "⚠ Alice is now writing from a new device." unless the newcomer's leaf proves its approval — the words a leaf of the account already there carries, a code by such a device's DRK, or the DRK of a leaf already there: the same device, back (§ 3.4) —, which the instance can't sign; the user's own devices still there announce it and commit it out (§ 3.4, § 3.9). Someone with only the password can't: the instance takes an external commit only from a device approved under the current history key, so they would have to start over, which waits until none of the user's devices has been used for 7 days (§ 3.12) |
 | The instance reads the archive or the passphrase | The HAK derives from the passphrase, which never reaches the instance in the clear: a device shares it only with a device it approved with the code, sealed for that device's HPKE key and signed by its own DRK (§ 3.11) |
 | The instance shows its own device just as the user signs in elsewhere, for the user to approve | Approving takes the 6-digit code the new device shows, the password of a SPAKE2 exchange: without it, the instance gets at most two guesses per code — one against each side —, a one-in-five-hundred-thousand chance, and each guess costs the user a code, asked for or typed: a device draws a new code for each exchange, runs one exchange per code, and opens the next by itself only when nobody answered within ten minutes of its own clock (§ 3.10) |
 | The instance changes the approval public key, to approve a device itself | A device holding the passphrase derives the key itself, compares, trusts nothing new and warns on a mismatch (§ 3.9) |
@@ -448,6 +448,10 @@ the instance's:
    account with a leaf in the group, verifying under that leaf's `drk_pub`
    over the newcomer's bytes — never under a key the newcomer's own credential
    carries, nor a leaf carrying the newcomer's DRK.
+3. **Or a leaf of its own**: the same account, device id and `drk_pub` on a leaf
+   there already, or on one its commit puts out. It is a device back in the
+   conversation (§ 6.14), not a new one, and its leaf binding, checked above,
+   shows it holds that DRK. The same device id over another DRK proves nothing.
 
 The member checks every signature itself, over the bytes it rebuilds from each
 credential: an approval read is no proof until it verifies. A newcomer whose
@@ -1729,10 +1733,20 @@ for in every conversation.
 - Each device is added with a KeyPackage of its own — claimed by its device id,
   never "any device of this account" — one device a commit, the leaves looked
   at again after each.
-- A commit that loses its epoch (`409`) is dropped, the group catches up on the
-  DS's log, and the leaves are looked at again: another of the user's devices
-  may have added this one meanwhile. At most five times; a commit lost any other
-  way is dropped too, so the group can commit again on the next run.
+- A commit that loses its epoch (`409`) to another is dropped, the group catches
+  up on the DS's log, and the leaves are looked at again: another of the user's
+  devices may have added this one meanwhile. At most five times, and never again
+  when catching up didn't move the group: each try takes a KeyPackage.
+- **A commit's answer lost.** A device can't apply its own commit from the log:
+  one the DS took while its answer never came would leave the group where it is
+  for good. So the device keeps a commit as pending, with its digest and the
+  Welcome it goes with, before it posts it. After a `409` or no answer, it reads
+  the log at that epoch: its own commit there, it merges it and sends the
+  Welcome; another's, the epoch was lost. With no answer and nothing there, or a
+  log it can't read, the commit stays pending, over a restart too: the next
+  catch-up that finds it merges it, and the next change to the group drops it if
+  it never arrived. A refusal drops it at once. This holds for every commit of a
+  member (§ 3.4, § 6.6, § 6.8); an external commit has its own rule (§ 6.14).
 - A device makes one change to a conversation's MLS state at a time — a commit
   of its own, a catch-up, a join from a Welcome, a group dropped — so it never
   applies a commit, its own pushed back by the DS included, over one it is still
@@ -1742,7 +1756,8 @@ for in every conversation.
   `device_joined` and `device_approved` pushes only refresh it), when the
   conversation list changes,
   and when the device comes to hold a group — founded on a first send, joined
-  from a Welcome or by itself (§ 6.14; `IE2eePort.onGroupHeld`).
+  from a Welcome or by itself (§ 6.14; `IE2eePort.onGroupHeld`) —, in the
+  conversation list yet or not.
 - A device applies a group's commits as the `mls_commit` push announces them
   (`IE2eePort.catchUp`), so its next message is sent at the epoch the others
   are at: one sent from an epoch they left is read by none of them.
@@ -1753,7 +1768,7 @@ for in every conversation.
   user's own account is this device's echo only when it holds a copy of it
   (`isHeldHere` in `@pinai/domain/models/own-messages`). Any other is decrypted
   like anyone's; one that doesn't decrypt — MLS never decrypts a device's own —
-  shows nothing, never a placeholder.
+  shows nothing, never a placeholder, until the archive brings it (§ 6.3).
 
 Every member's Welcome carries the ratchet tree (the extension), not only the
 founder's: the device adding a sibling, or an admin adding someone later, is
@@ -1811,6 +1826,20 @@ device commit it, a join proposal adding their device unasked. And a
 device's commit carries only its own proposals, whatever its group holds.
 A commit referring to a proposal sent apart, which none of ours makes,
 doesn't apply.
+
+**A message from before the device was in.** MLS gives a device no key to what
+was written before it joined, and none will come. Another of the user's devices
+that read the message put it in the archive (§ 3.8), so each time a conversation
+opens, once its history is read, the device looks there for what it couldn't
+read: the messages it shows as `[encrypted]`, and the history rows it shows
+nothing for. It pages the archive newest first (`GET /api/history/messages`)
+down to the date of the oldest one wanted, less five minutes — a message's date
+can be another instance's clock —, 2,000 entries at most, and opens that
+conversation's entries as a restore does (§ 6.4). Only the messages wanted go
+in, with their edits and reactions: one the device already reads is never
+replaced. One the archive hasn't is looked for again at a later opening, after
+30 s, then twice as long each time, an hour at most. A device that doesn't hold
+the words looks for nothing.
 
 ### 6.4 Restoring history on a new device
 
@@ -1898,6 +1927,9 @@ sequenceDiagram
         Alice->>AliceIdP: POST /api/mls/groups/:id/commits
         Alice->>AliceIdP: POST /api/mls/welcomes {recipient: bob, device}
     end
+    loop each other device of Alice's, approved
+        Alice->>AliceIdP: its KeyPackage claimed, its Add commit, its Welcome (§ 6.2)
+    end
     AliceIdP->>BobIdP: signed AP Create{Note} mlsKind=welcome
     BobIdP-->>Bob: WS mls_welcome_ready
     Bob->>BobIdP: GET /api/mls/welcomes
@@ -1921,6 +1953,15 @@ committed out — if Bob's instance carries the commit (§ 3.9). The same
 holds for a group that adds Bob. A conversation Bob's instance opens in
 Bob's name with a device of its own, where none of Bob's devices is ever
 added, escapes this check (§ 2).
+
+**The founder's own devices come in before the first message.** A device reads
+nothing written before it was in, so the founding device adds the account's
+other devices, by the fanout's rules (§ 6.2), before it encrypts anything: they
+read the conversation from its first message. One that can't be added — no
+KeyPackage left, a commit that fails — holds nothing up: the message goes, and
+the fanout adds that device after. A founder that isn't acting yet — without the
+words, or before it reviewed the device list — adds none and sends all the same.
+What the devices added later missed, the archive brings back (§ 6.3).
 
 A device founds a conversation's group only when it holds none and the
 conversation has none — no GroupInfo held (§ 5) —, and two sends at once
@@ -2032,8 +2073,9 @@ an admin, never the last one):
 
 Commits race: two admins catching up at once both build a Remove at the same epoch. The second
 gets `409`; its client drops its pending commit, catches up on the DS's log — which may already
-have removed what was left — and looks again. A commit that never reaches the DS is dropped the
-same way, so the device can still commit, and the next look at the group finishes the work.
+have removed what was left — and looks again. A commit that never reaches the DS is dropped once the
+log shows it isn't there (§ 6.2, "A commit's answer lost"), so the device can still commit, and the
+next look at the group finishes the work.
 
 ```mermaid
 sequenceDiagram
@@ -2397,6 +2439,16 @@ sequenceDiagram
   reads the log at that epoch first: its own commit there, it keeps the group; another's, the epoch
   was lost; none, it posts the same commit again at the next try. A Welcome reaching it meanwhile
   settles that commit first.
+- **A device stuck on a commit of its own.** Its commit is the log's next one, and it kept nothing to
+  merge it with (§ 6.2, "A commit's answer lost") — a client from before that rule, a state never
+  saved: the group it holds can't move again. Once the instance shows a GroupInfo, the device lets
+  its copy go and joins by an external commit at once, waiting for no Welcome nor sibling; a try that
+  fails is tried again as any join. Only its own commit at the very next epoch leads there: one it
+  can't apply for any other reason, a refused one included, leaves the group as it is — a refusal
+  must not end in a join. Nor does a commit another tab of the same device made, which that tab saved
+  with its state: a join from the tab behind would put out the leaf the other uses. Its leaf from
+  before goes with the join when it carries the same signature key; otherwise it stays, unused,
+  until the device is revoked (§ 6.6).
 - **Its messages.** One written in a conversation the device hasn't joined yet waits ("sending")
   and goes once the device is in, by a Welcome or by itself; it fails only when the join is refused
   for good. The user sees nothing new: no screen, no step.
@@ -2412,9 +2464,10 @@ invalid commit.
 
 - **The proof.** A newcomer of another account is proven by its leaf's approvals against what the
   group holds (§ 3.4, "A newcomer's approvals"): the words of the newest generation the account's
-  leaves there carry, or a code from a device of the account still there. Proven, nothing shows:
-  a device approved by the words or by such a code comes back silently, before it holds the words
-  or after.
+  leaves there carry, a code from a device of the account still there, or a leaf of its own from
+  before, over the same DRK. Proven, nothing shows: a device approved by the words or by such a code
+  comes back silently, before it holds the words or after, and so does one that left its copy of the
+  group and joined again.
 - **The line.** Not proven, each member's device adds to that conversation, once, "⚠ Alice is now
   writing from a new device." — the account's display name, as the conversation names people.
   Pressing it shows: "This happens when Alice gets a new phone or reinstalls Pīna'i without their
@@ -2427,8 +2480,8 @@ invalid commit.
   on the joiner itself, and on the devices of the newcomer's own account: there, a device not
   approved is announced and committed out (§ 3.4, § 3.9).
 
-The group brings no past messages: the archive does after the words or a code (§ 6.4, § 6.10),
-nothing after a start over.
+The group brings no past messages: the archive does after the words or a code (§ 6.3, § 6.4,
+§ 6.10), nothing after a start over.
 
 ## 7. Wire formats
 
@@ -2654,7 +2707,7 @@ flowchart LR
     subgraph client ["Client (per device)"]
         IDB["IndexedDB (pinai-e2ee:#lt;actor URI#gt;)<br/>one per account, encrypted at rest"]
         IDB --- meta["meta:<br/>device_id + AES-GCM key"]
-        IDB --- ident["mls_snapshot:<br/>openmls KV state +<br/>leaf signing keys"]
+        IDB --- ident["mls_snapshot:<br/>openmls KV state +<br/>leaf signing keys +<br/>its last commit to each group"]
         IDB --- att["device_attestation:<br/>DRK and HPKE private halves<br/>+ IdP signature"]
         IDB --- pass["recovery_passphrase:<br/>24 words + the generation held<br/>+ the HAK derived for its salt,<br/>words pending, newest generation seen"]
         IDB --- trust["device_trust:<br/>handshake partners (device id,<br/>DRK, HPKE key) and their<br/>approvals of it, devices seen,<br/>devices found approved<br/>(device id, root key),<br/>revocations seen"]
@@ -2744,6 +2797,10 @@ threat model as the rest of the IDB content.
   its code came from a device that never was in that conversation, or the words were replaced
   from a device not in it, so no leaf there carries the generation it holds. The line asks the
   contact to check another way; the user's own devices show nothing.
+- **Two tabs of one device.** Each holds the groups in memory. A tab can't apply a commit the other
+  made — it is the device's own —, so it stays behind in that conversation until it
+  reloads: past five epochs the others stop reading what it sends, and it reads nothing written
+  since the commit.
 - **A join's answer lost, then a reload.** A device that reloads before it
   could read the log after an external commit with no answer (§ 6.14) has lost
   that commit's keys: if the instance took it, the device finds a leaf of its
