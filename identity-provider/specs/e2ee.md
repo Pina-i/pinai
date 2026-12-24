@@ -609,10 +609,12 @@ ids it was sealed with: one the instance moved to another conversation or messag
 
 - An upload names its generation and is refused (`409 stale_history_key`) unless it is the
   current one — and while the account has none: a device that missed a new generation mixes no
-  keys. It reads the key again (`GET /api/history/key`): its entries wait, unsealed and in
-  memory, while it may still hold the current passphrase, and are dropped once it knows it
-  doesn't — nothing is ever sealed under a generation it doesn't hold, and a device that holds
-  none keeps none.
+  keys. It reads the key again (`GET /api/history/key`): its entries wait on the device, sealed
+  under its own storage key, while it may still hold the current passphrase, and are dropped once
+  it knows that the words it holds aren't the current ones — nothing is ever sealed under a
+  generation it doesn't hold. A device that holds no words yet keeps its entries too: let in by a
+  code (§ 3.10), it reads and sends before its share comes (§ 3.11), and saves them once it holds
+  the words.
 - A new generation erases the account's archive in the transaction that sets it. An upload under
   way either commits first and is erased with the rest, or is refused.
 - Settings → Devices → Clear history backup (`DELETE /api/history/messages`) erases the entries
@@ -632,20 +634,25 @@ a new generation is told `409 stale_history_key`, and reads the key again, befor
 An account with no history key has nothing archived, and its clear erases nothing, from any
 session.
 
-**A device saves once it is approved.** A device keeps its words, then approves itself with them
-— the first device once generation 1 is set, words typed, a share from its partner, a start over,
-a replacement — and saves nothing until that approval by the passphrase has landed and it has
-reported the generation, stricter than the instance, which also takes a device approved by an
-approved device: what it decrypts meanwhile waits, unsealed and in memory, 1000 entries at most,
-the oldest dropped. An approval that fails is tried again at the device's next check of the key —
-at each start, as it moves through the app, and when its socket comes back —, so nothing is lost
-while the app stays open. A refusal (`403 approval_required`) keeps the batch, and the device
-sends nothing more until a check of the key or a `device_approved` push, never on a timer; one
-landing while the refusal was on its way leaves nothing held. A re-archive (§ 6.12) waits the
-same way, paused at its cursor with nothing skipped, and starts again at each start and when the
-socket comes back. What waited in memory is lost to the archive if the app closes or reloads
-first, as entries waiting on a stale key are: the device keeps those messages, and a device added
-later restores none of them.
+**A device saves once it is approved.** A device keeps its words, then approves itself with them —
+the first device once generation 1 is set, words typed, a share from its partner, a start over, a
+replacement — and saves nothing until that approval by the passphrase has landed and it has reported
+the generation, stricter than the instance, which also takes a device approved by an approved
+device: what it decrypts meanwhile waits on the device, sealed under its own storage key, 1000
+entries at most, the oldest dropped. An approval that fails is tried again at the device's next
+check of the key — at each start, as it moves through the app, and when its socket comes back. A
+refusal (`403 approval_required`) keeps the batch, and the device sends nothing more until a check
+of the key or a `device_approved` push, never on a timer; one landing while the refusal was on its
+way leaves nothing held. A re-archive (§ 6.12) waits the same way, paused at its cursor with nothing
+skipped, and starts again at each start and when the socket comes back. What waits goes out at the
+next start when the app closes or reloads first.
+
+**What was read before the words came is saved once more from the device's own copy**, by the web
+and desktop apps, once a generation: the messages dated between the device's sign-in — or the
+generation's first approval by the passphrase, whichever is later — and its own approval by the
+passphrase, five minutes' slack each side. Versions that kept nothing before the words dropped
+them. The rest of the copy is never sent again: the instance keeps no trace of a clear, and it
+would undo one.
 
 ### 3.9 Approvals
 
